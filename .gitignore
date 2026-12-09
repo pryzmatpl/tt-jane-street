@@ -25,3 +25,6 @@ odb/
 spef/
 sdf/
 lib/
+
+# The tt-support-tools checkout the CI makes, for the flow-config check
+tt-support-tools/

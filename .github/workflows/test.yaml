@@ -32,13 +32,13 @@ jobs:
         with:
           repository: piotroxp/tt-support-tools
           ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
-          path: /tmp/tt-support-tools
+          path: tt-support-tools
 
       - name: Run tests
         run: |
           cd test
           make clean
-          make
+          make TOOLS_REF=../tt-support-tools
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 

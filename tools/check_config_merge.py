@@ -94,13 +94,14 @@ def main():
     print(f"  RT_MAX_LAYER          = {ours.get('RT_MAX_LAYER')!r}")
     print(f"  PL_TARGET_DENSITY_PCT = {ours.get('PL_TARGET_DENSITY_PCT')!r}")
 
-    if not os.path.isfile(os.path.join(args.tools, "tech.py")):
+    tools_dir = os.path.abspath(args.tools)
+    if not os.path.isfile(os.path.join(tools_dir, "tech.py")):
         print()
-        print(f"NOTE  no tt-support-tools checkout at {args.tools}")
+        print(f"NOTE  no tt-support-tools checkout at {tools_dir}")
         print("      skipping the merge check; run it with --tools <path>")
         return 0
 
-    result = merge_with_tools(args.tools)
+    result = merge_with_tools(tools_dir)
     merged, user_config = result
 
     print()
