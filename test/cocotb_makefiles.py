@@ -24,6 +24,18 @@ import sys
 
 
 def candidates():
+    """Every layout cocotb has used, newest first.
+
+    Read off the wheels rather than guessed:
+
+        cocotb 1.x   cocotb/share/makefiles/Makefile.sim
+        cocotb 2.x   cocotb_tools/makefiles/Makefile.sim
+
+    The 2.x path has no `share` component. An earlier version of this
+    file assumed it did -- `cocotb_tools/share/makefiles` -- which does
+    not exist, and the CI failed with "Makefile.sim was not found"
+    after listing four paths that all had an extra `share/` in them.
+    """
     seen = []
     for mod in ("cocotb_tools", "cocotb"):
         try:
@@ -31,8 +43,15 @@ def candidates():
         except ImportError:
             continue
         root = os.path.dirname(os.path.abspath(m.__file__))
+        seen.append(os.path.join(root, "makefiles"))
         seen.append(os.path.join(root, "share", "makefiles"))
-        # Some distributions put the share tree beside the package.
+    # A few distributions install the share tree beside the packages.
+    for mod in ("cocotb_tools", "cocotb"):
+        try:
+            m = __import__(mod)
+        except ImportError:
+            continue
+        root = os.path.dirname(os.path.abspath(m.__file__))
         seen.append(os.path.join(os.path.dirname(root), "share", "makefiles"))
     return seen
 
