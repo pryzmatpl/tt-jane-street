@@ -30,7 +30,7 @@ all: test
 # and the one that produces results.xml. Leaving it out of the default
 # target meant `make` succeeded, the workflow then failed looking for
 # results.xml, and the real cocotb test never ran anywhere.
-test: test-jas test-rtl test-cocotb
+test: test-jas test-rtl test-cocotb test-flow-config
 
 # ── the assembler tests ─────────────────────────────────────────────
 #
@@ -53,6 +53,27 @@ test-rtl:
 	    $(VVP) /tmp/tb_jane_street.vvp; \
 	else \
 	    echo "SKIP  the RTL testbench (no $(IVERILOG) on this machine)"; \
+	fi
+
+# ── the flow configuration ──────────────────────────────────────────
+#
+# The RT_MAX_LAYER setting in src/config.json is silently overwritten by
+# tt-support-tools when it builds src/user_config.json, because
+# override_config() applies the user config last. The CI pins a
+# tt-support-tools commit that sets TopMetal1 for ihp-sg13cmos5l; these
+# two checks make sure that pin still means what it is supposed to mean.
+#
+# The merge check needs a tt-support-tools checkout. If there is none
+# it says so and passes -- it is a guard, not a dependency.
+
+TOOLS_REF ?= /tmp/tt-support-tools
+
+test-flow-config:
+	@$(PYTHON) $(ROOT)/tools/check_tools_ref.py
+	@if [ -f "$(TOOLS_REF)/tech.py" ]; then \
+	    $(PYTHON) $(ROOT)/tools/check_config_merge.py --tools "$(TOOLS_REF)"; \
+	else \
+	    echo "SKIP  the merge check (no tt-support-tools at $(TOOLS_REF))"; \
 	fi
 
 # ── the cocotb test ────────────────────────────────────────────────

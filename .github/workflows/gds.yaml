@@ -13,17 +13,55 @@ jobs:
         with:
           submodules: recursive
 
+      # tools-ref points at a commit of tt-support-tools that sets
+      # RT_MAX_LAYER to TopMetal1 for ihp-sg13cmos5l.
+      #
+      # WHY THIS IS NEEDED. The action builds src/user_config.json from
+      # tt-support-tools' own tech table and then merges it ON TOP OF
+      # src/config.json:
+      #
+      #   config      = read_config("src/config")
+      #   user_config = read_config("src/user_config")
+      #   write_config(override_config(config, user_config), "src/config_merged")
+      #
+      # and override_config ends with config.update(overrides). So the
+      # value of RT_MAX_LAYER in src/config.json is overwritten by
+      # tt-support-tools' tech.py, which says Metal4 for this PDK.
+      #
+      # The die cannot route on four metal layers. The CI log shows the
+      # global router capping at Metal4 and never touching TopMetal1:
+      #
+      #   [INFO GRT-0021] Max routing layer: Metal4
+      #   [INFO DRT-0033] TopMetal1 shape region query size = 0
+      #
+      # and detailed routing then fails for thousands of nets with
+      # "[DRT-0218] Guide is not connected to design".
+      #
+      # The PDK's own deck sets RT_MAX_LAYER to TopMetal1
+      # (libs.tech/librelane/config.tcl), so this is a tt-support-tools
+      # default that is wrong for this PDK, not a property of the chip.
+      #
+      # The fix is one line. It lives in a fork for now; see
+      # docs/TOOLCHAIN.md for the upstream issue and for how to drop
+      # this override once it is merged.
       - name: Build GDS
         uses: TinyTapeout/tt-gds-action@ttihp27a
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
+          tools-repo: piotroxp/tt-support-tools
+          tools-ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
 
   precheck:
     needs: gds
     runs-on: ubuntu-26.04
     steps:
+      # The same tools-ref as the build: the precheck reads the same
+      # tech table, and must agree with what actually built the GDS.
       - name: Run Tiny Tapeout Precheck
         uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
+        with:
+          tools-repo: piotroxp/tt-support-tools
+          tools-ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
 
   gl_test:
     needs: gds

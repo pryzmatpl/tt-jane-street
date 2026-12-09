@@ -110,6 +110,90 @@ RT_MAX_LAYER = TopMetal1
 PL_TARGET_DENSITY_PCT = 65
 ```
 
+### One of them is silently overwritten in CI
+
+`PL_TARGET_DENSITY_PCT` reaches the flow. **`RT_MAX_LAYER` does not.**
+
+The Tiny Tapeout GDS action does not use `src/config.json` directly. It
+builds `src/user_config.json` from the `tt-support-tools` tech table and
+merges it **on top of** the design's own config:
+
+```python
+# tt-support-tools/project.py
+config      = read_config("src/config")
+user_config = read_config("src/user_config")
+write_config(override_config(config, user_config), "src/config_merged")
+
+# tt-support-tools/config_utils.py
+def override_config(config, overrides):
+    ...
+    config.update(overrides)      # <- the user's config loses
+    return config
+```
+
+`librelane_user_config()` sets `RT_MAX_LAYER` from
+`tech.py`, and for `ihp-sg13cmos5l` that value was `"Metal4"`. So the
+`"TopMetal1"` in `src/config.json` was replaced with `"Metal4"` on every
+CI run, without a warning.
+
+The CI log shows the consequence exactly:
+
+```
+[INFO GRT-0021] Max routing layer: Metal4
+[INFO DRT-0033] TopMetal1 shape region query size = 0
+```
+
+`TopMetal1` was never touched, and detailed routing failed for thousands of
+nets with `[DRT-0218] Guide is not connected to design`.
+
+Note that `PL_TARGET_DENSITY_PCT` was *not* overwritten — it is not a key
+`tt-support-tools` sets. That is how the two failures are told apart: one
+setting takes effect and one does not, and only the second is a bug.
+
+### The fix, and how to undo it
+
+The upstream fix is one line in `tt-support-tools/tech.py`:
+
+```diff
+ class IHPCmos5lTech(IHPG2Tech):
+-    project_top_metal_layer = "Metal4"
++    project_top_metal_layer = "TopMetal1"
+```
+
+which is what the PDK's own deck already says
+(`libs.tech/librelane/config.tcl` sets `RT_MAX_LAYER` to `TopMetal1`) and
+what `IHPG2Tech` immediately above it already says.
+
+That fix is upstream PR
+[TinyTapeout/tt-support-tools#200](https://github.com/TinyTapeout/tt-support-tools/pull/200).
+Until it is merged, `.github/workflows/gds.yaml` pins `tools-repo` and
+`tools-ref` to a fork that carries the one-line change:
+
+```yaml
+tools-repo: piotroxp/tt-support-tools
+tools-ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
+```
+
+**To drop the override once the PR merges:**
+
+```yaml
+# delete these two lines from both the gds and the precheck job
+tools-repo: piotroxp/tt-support-tools
+tools-ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
+```
+
+`tools/check_config_merge.py` is the guard against this coming back. It
+reproduces `tt-support-tools`' merge and fails if `RT_MAX_LAYER` does not
+survive it:
+
+```console
+$ python3 tools/check_config_merge.py
+```
+
+`tools/check_tools_ref.py` additionally checks that the commit pinned in
+the workflow still sets `RT_MAX_LAYER` to `TopMetal1`, so a moved or
+rewritten fork cannot quietly change the routing layer out from under us.
+
 ## 4. Other image-level fixes that were needed
 
 These were required to get the stock flow to run at all and are recorded for
