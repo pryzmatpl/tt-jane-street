@@ -22,7 +22,7 @@ VVP ?= vvp
 # `make -C test` works as well as `make -f test/Makefile`.
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
-.PHONY: all test test-jas test-rtl test-cocotb programs clean
+.PHONY: all test test-jas test-rtl test-cocotb programs images clean
 
 all: test
 
@@ -75,6 +75,20 @@ test-cocotb:
 	    python3 -m cocotb_tools.check_results results.xml; \
 	else \
 	    echo "SKIP  the cocotb test (no cocotb on this machine)"; \
+	fi
+
+# ── the chip pictures ──────────────────────────────────────────────
+#
+# Render the figures in docs/img/ from the streamed-out GDS. The GDS is
+# a release asset and is not in the repository, so this points at it.
+#
+#   make images GDS=/path/to/tt_um_jane_street.gds
+
+images:
+	@if [ ! -f "$(GDS)" ]; then \
+	    echo "SKIP  the chip pictures (set GDS=/path/to/tt_um_jane_street.gds)"; \
+	else \
+	    $(PYTHON) $(ROOT)/tools/make_images.py "$(GDS)" $(ROOT)/docs/img; \
 	fi
 
 # ── the example programs ───────────────────────────────────────────

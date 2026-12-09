@@ -52,7 +52,41 @@ recorded rather than hidden. The full picture, including what is **not**
 claimed, is in [docs/FLOW-STATUS.md](docs/FLOW-STATUS.md).
 
 The artefact set (GDS, DEF, LEF, ODB, netlists, SDF/LIB at three corners,
-SPEF, metrics) is published on the Releases page.
+SPEF, metrics) is published on the Releases page. The GDS is 64 MB, too
+large for a git history, so it ships as a release asset; `make images`
+renders the pictures below from it.
+
+## The die
+
+![The full die](docs/img/die-full.png)
+
+Every layer of the streamed-out GDS, flattened. The pads ring the edge,
+the horizontal bands are the power grid, and the fine coloured texture is
+the standard-cell array with the metal stack above it. 1724.16 x 710.64 µm.
+
+![Routing layers only](docs/img/die-metal.png)
+
+The same die with only Metal1 through TopMetal1. The regular horizontal
+bands are the power straps; the irregular mesh is signal routing.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/img/zoom-1.png" alt="22% of the die"></td>
+<td width="50%"><img src="docs/img/zoom-2.png" alt="7% of the die"></td>
+</tr>
+</table>
+
+![A single standard-cell cluster](docs/img/zoom-3.png)
+
+At the bottom of the zoom range individual cells resolve: diffusion in
+green, the polysilicon gates in red-brown, contacts and Metal1 above them.
+
+![Layer by layer](docs/img/layers.png)
+
+The same window, one layer at a time, so the stack can be read in order.
+The colours and layer numbers are the IHP PDK's own.
+
+![Layer legend](docs/img/legend.png)
 
 ## Writing a program
 
