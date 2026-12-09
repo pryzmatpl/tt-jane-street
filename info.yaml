@@ -1,0 +1,90 @@
+# Tiny Tapeout project information
+#
+# Jane Street Protocol Emulator -- a programmable chip that speaks serial
+# protocols from a PROGRAM, not from hardwired controllers.
+#
+# The protocol lives in a program loaded into a bank of instruction-memory
+# state machines. There is no UART, no SPI controller and no I2C controller
+# in the silicon. A program that says "wait for the pin to go high, then
+# drive it low for 8 cycles" is a protocol, and the same silicon runs it.
+# After the die is fabricated, a new program makes the chip speak a
+# protocol nobody predicted.
+#
+# See docs/ARCHITECTURE.md for the architecture and the instruction set,
+# and docs/VERIFICATION.md for the verification approach.
+
+project:
+  title:        "Jane Street Protocol Emulator"
+  author:       "Piotr Slupski"
+  discord:      ""
+  description:  "A programmable protocol-emulator ASIC: protocols run from a program, not from hardwired controllers"
+  language:     "Verilog"
+
+  # The chip has no internal clock divider and no fixed timing requirement.
+  # The demo board's RP2350 generates the clock, and 60 MHz is fine. The
+  # protocol's timing comes from the DELAY field in each instruction, which
+  # is counted in clock cycles -- so the bit period is a number in the
+  # program, and it is exact at any clock rate.
+  clock_hz:     60000000
+
+  # 8x4 tiles = 32 tiles. At about 202 um x 155 um per tile that is about
+  # 1.0 mm2 of nominal tile area, which is the Jane Street maximum.
+  #
+  # The budget: four engines x 32 instruction words x 32 bits is 4096
+  # flip-flops of instruction memory, and Jane Street suggests roughly 1K
+  # logic cells per tile, so 32K cells. That leaves room for the engine
+  # logic, the host bus and the clock tree.
+  #
+  # See docs/AREA-BUDGET.md for the measured cell count.
+  tiles: "8x4"
+
+  top_module:  "tt_um_jane_street"
+
+  source_files:
+    - "project.sv"
+    - "pio.sv"
+
+# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+#
+# The 24 pins are split three ways:
+#
+#   uio[7:0]   8 bidirectional pins. uio[3:0] are the protocol bus; the
+#              engine bank drives and samples them. uio[7:4] carry the
+#              host program-loading bus.
+#   ui[7:0]    8 inputs. ui[3:0] are the host bus (write strobe and
+#              address); ui[7:4] are extra sampled-only protocol pins.
+#   uo[7:0]    8 outputs. uo[0] is the host ack, uo[1] is the host
+#              read-valid, uo[7:2] are extra driven-only protocol pins.
+pinout:
+  # Inputs
+  ui[0]: "HOST_WE"      # host write strobe
+  ui[1]: "HOST_A0"      # host address bit 0
+  ui[2]: "HOST_A1"      # host address bit 1
+  ui[3]: "HOST_A2"      # host address bit 2
+  ui[4]: "PROTO_IN0"    # sampled-only protocol input 0
+  ui[5]: "PROTO_IN1"    # sampled-only protocol input 1
+  ui[6]: "PROTO_IN2"    # sampled-only protocol input 2
+  ui[7]: "PROTO_IN3"    # sampled-only protocol input 3
+
+  # Outputs
+  uo[0]: "HOST_ACK"     # the host write was accepted
+  uo[1]: "HOST_RVALID"  # the host read data on uio[7:4] is valid
+  uo[2]: "PROTO_OUT0"   # driven-only protocol output 0
+  uo[3]: "PROTO_OUT1"   # driven-only protocol output 1
+  uo[4]: "PROTO_OUT2"   # driven-only protocol output 2
+  uo[5]: "PROTO_OUT3"   # driven-only protocol output 3
+  uo[6]: "PROTO_OUT4"   # driven-only protocol output 4
+  uo[7]: "PROTO_OUT5"   # driven-only protocol output 5
+
+  # Bidirectional pins
+  uio[0]: "PROTO_BIDIR0"  # protocol bus pin 0 (drive + sample)
+  uio[1]: "PROTO_BIDIR1"  # protocol bus pin 1
+  uio[2]: "PROTO_BIDIR2"  # protocol bus pin 2
+  uio[3]: "PROTO_BIDIR3"  # protocol bus pin 3
+  uio[4]: "HOST_D0"       # host bus data bit 0
+  uio[5]: "HOST_D1"       # host bus data bit 1
+  uio[6]: "HOST_D2"       # host bus data bit 2
+  uio[7]: "HOST_D3"       # host bus data bit 3
+
+# Do not change!
+yaml_version: 6

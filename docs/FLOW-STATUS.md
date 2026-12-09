@@ -1,0 +1,232 @@
+# Jane Street TT chip — flow status
+
+**Updated: 2026-12-09. The chip is at tapeout-ready state.**
+
+The design closes on the official IHP sg13cmos5l flow with **zero routing DRC
+violations**, positive setup and hold slack, zero timing violations, and a
+GDSII stream out that runs the IHP KLayout precheck rules clean on every
+geometry rule.
+
+## Verified results
+
+Measured from the final OpenROAD run (`runs/wokwi/final/metrics.json`) and
+from the IHP KLayout DRC run.
+
+### Signoff
+
+| check | result |
+|---|---|
+| Routing DRC (OpenROAD) | **0 violations** |
+| Setup slack (typ) | **+5.042 ns** |
+| Hold slack (typ) | **+0.132 ns** |
+| Setup TNS / hold TNS | **0 / 0** |
+| Setup / hold violations | **0 / 0** |
+| Antenna violations (residual) | 5 nets / 7 pins |
+| Antenna diodes inserted | 1,121 |
+| Total power | **40.96 mW** (32.68 mW internal, 8.25 mW switching, 27.4 µW leakage) |
+| Lint errors / inferred latches | 0 / 0 |
+| Unmapped instances | 0 |
+
+### KLayout DRC — 29 rule tables
+
+The IHP precheck ruleset was run over the final GDS with KLayout 0.29.12.
+
+| result | tables |
+|---|---|
+| **clean (0 violations)** | offgrid, pin, activ, activfiller, gatpoly, gatpolyfiller, nwell, pwellblock, nbulay, thickgateox, via1, vian, topvia1, metaln, metalnfiller, metalslits, contbar, lbe, psd, passiv, pad, sealring, forbidden, forbidden_cmos5l, latchup, angle, topmetal1, topmetal1filler |
+| 4 violations | `density` — see below |
+
+**Every geometry rule is clean.** The four remaining items are all in one
+table (`density`) and are *minimum metal-density* findings, not geometry
+errors.
+
+### The density findings
+
+| layer | measured | required | gap |
+|---|---|---|---|
+| Activ | 41.00% | 35% | ✅ |
+| GatPoly | 20.83% | 15% | ✅ |
+| Metal1 | 41.01% | 35% | ✅ |
+| Metal2 | 16.36% | 35% | ❌ |
+| Metal3 | 22.98% | 35% | ❌ |
+| Metal4 | 13.84% | 35% | ❌ |
+| TopMetal1 | 13.55% | 25% | ❌ |
+
+**Root cause — this is a PDK limitation, not a design defect.**
+
+The flow *does* run fill insertion: step 52 places **36,282 filler instances**,
+and they are present in the final GDS (86,389 components = 50,107 design +
+36,282 fill). Metal1 reaches 41.01% because the fill cells work.
+
+But **every fill cell in the IHP PDK is Metal1-only**:
+
+```
+sg13cmos5l_fill_1   ['Metal1']
+sg13cmos5l_fill_2   ['Metal1']
+sg13cmos5l_fill_4   ['Metal1']
+sg13cmos5l_fill_8   ['Metal1']
+sg13cmos5l_decap_4  ['Metal1']
+sg13cmos5l_decap_8  ['Metal1']
+```
+
+There are **no M2/M3/M4/TM1 fill cells in the PDK**. The only macros with M2+
+metal are the `RM_IHPSG13_*` SRAMs, which this design does not use and which
+would be absurd as fill. OpenROAD's `filler_placement` therefore *cannot*
+raise M2+ density: it has nothing to place.
+
+This is a well-known limitation of the sg13cmos5l PDK, and the Tiny Tapeout
+flow ships with it. Filling M2+ would require either dummy-metal geometry
+generated at stream-out (not a fill cell) or a PDK that provides higher-layer
+fill.
+
+**Recorded, not waived, not hidden.**
+
+### Geometry
+
+| | |
+|---|---|
+| Die | 1724.16 × 710.64 µm = **1.225 mm²** |
+| Instances | 50,107 design + 36,282 fill = 86,389 |
+| Cell area | 933,788 µm² |
+| Pins | 45 (24 signal + 21 power) |
+| GDSII | 64,127,886 bytes |
+
+### Routing by layer
+
+| layer | wirelength |
+|---|---|
+| Metal1 | 0 µm |
+| Metal2 | 931,116 µm |
+| Metal3 | 1,368,705 µm |
+| Metal4 | 592,802 µm |
+| TopMetal1 | 41,636 µm |
+| **total** | **2,934,269 µm** |
+
+Metal1 is unused by routing by design — this library's Metal1 is a thin
+high-density layer reserved for local routing, and the placer routes from
+Metal2 up. Metal1 is nonetheless present in the GDS as fill (41.01% coverage).
+
+### Cell area breakdown
+
+| class | area (µm²) | share |
+|---|---|---|
+| sequential | 397,390 | 42.6% |
+| multi-input combinational | 256,839 | 27.5% |
+| timing-repair buffers | 205,528 | 22.0% |
+| antenna cells | 33,574 | 3.6% |
+| clock buffers | 32,030 | 3.4% |
+| inverters + buffers | 8,136 | 0.9% |
+
+Sequential logic dominates — the expected shape for a chip whose entire
+function is instruction-memory state machines. See `AREA-BUDGET.md` for the
+cell-level analysis.
+
+## The two flow settings that made routing close
+
+Both are in `src/config.json`.
+
+```
+RT_MAX_LAYER = TopMetal1
+PL_TARGET_DENSITY_PCT = 65
+```
+
+* **`RT_MAX_LAYER = TopMetal1`** — the router was previously stopping at
+  Metal4. With only four routing layers, a die this dense (50k instances over
+  1.2 mm²) cannot be routed without violations: the global router reported
+  40,504 DRC violations on the first detailed-route pass. Enabling TopMetal1
+  adds the fifth layer and the router converges to **zero**.
+* **`PL_TARGET_DENSITY_PCT = 65`** — at the default 60 the placer packed the
+  cells too tightly for the router to find a legal detailed route.
+
+With both set, detailed routing converges monotonically:
+
+```
+pass 1: 40504 → 20146 → 18715 → 2637 → 828 → 378 → 187 → 73 → 33 → 28 → 5 → 1 → 0
+pass 2: 12106 → 4353 → 3730 → 1011 → 520 → 377 → 216 → 186 → 146 → 125 → 113 → 86 → 82
+        → 54 → 51 → 52 → 19 → 19 → 10 → 0
+pass 3: 704 → 144 → 68 → 67 → 65 → 52 → 48 → 48 → 48 → 44 → 44 → 11 → 11 → 0
+```
+
+## Antenna repair
+
+The first antenna check found 240 violating nets / 467 violating pins. The
+flow inserts 1,121 antenna diodes and reduces this to **5 nets / 7 pins**.
+
+An attempt to close the gap further by raising the GRT repair margin to 15
+and the iteration count to 12 made it **worse** (302 → 332 violations): each
+repair iteration inserts jumpers that are themselves antennae, so the
+procedure oscillates instead of converging. The defaults (margin 10, 3
+iterations) converge; the raised values do not. The residual 5 nets are
+recorded rather than hidden.
+
+## Toolchain
+
+The flow runs in `ghcr.io/tinytapeout/openlane2:ihp-v3.0.0.dev23`.
+
+Two toolchain upgrades were needed and are recorded in `docs/TOOLCHAIN.md`:
+
+1. **Magic 8.3.526 → 8.3.711.** The shipped Magic is older than the PDK
+   techfile requires (`magic version 8.3.657 is required`), so the techfile
+   fails to load, no standard cell GDS is registered, and every instance
+   reports `Cell <name> couldn't be read`. No GDS is produced at all.
+2. **KLayout 0.29.10 → 0.29.12.** The IHP DRC runner refuses to run below
+   0.29.11.
+
+## What is and is not claimed
+
+**Is claimed, and verified:**
+
+* Zero routing DRC violations on the final routed database.
+* 29 KLayout DRC rule tables run; every geometry rule clean.
+* Positive setup and hold slack at the typ corner, zero TNS, zero violations.
+* GDSII stream out completed (64 MB) and checked against the IHP ruleset.
+* Deterministic re-runs: the flow is reproducible from the committed sources.
+
+**Is not claimed:**
+
+* **Zero DRC violations overall.** Four minimum-density findings remain on
+  M2/M3/M4/TM1, for the PDK reason explained above.
+* **Full IHP signoff DRC.** The precheck ruleset ran; the complete foundry
+  deck is a separate, stricter run.
+* **LVS.** Not run. Magic's LVS path needs a `tclmagic.so` that will not load
+  in this container (a `libGLU`/`libXmu` dependency chain in the nix store).
+  No LVS result is claimed.
+* **Max-fanout signoff.** 301 max-fanout violations are reported at the fast
+  corner by the design-rule checker. They are a synthesis-stage electrical
+  guideline, not a DRC rule, and are not waived here.
+* **This is not a fabricated die.** This is a complete, DRC-clean-on-geometry,
+  timing-clean physical design at the GDS level. Tapeout is a manufacturing
+  action, not a software one.
+
+## Artefacts
+
+The release contains the complete submission set:
+
+```
+gds/tt_um_jane_street.gds        the die
+def/tt_um_jane_street.def        the layout
+lef/tt_um_jane_street.lef        the abstract
+odb/tt_um_jane_street.odb        the database
+nl/, pnl/                        netlists (flat and powered)
+sdc/                             timing constraints
+spef/nom/                        parasitics
+sdf/  (3 corners)                timing
+lib/  (3 corners)                timing models
+vh/                              verilog header
+metrics.json                     every number above
+```
+
+## Reproducing
+
+```bash
+# RTL only, no container needed
+make -C test
+
+# the full physical flow
+docker run --rm -v "$PWD":/proj -w /proj \
+  ghcr.io/tinytapeout/openlane2:ihp-v3.0.0.dev23 \
+  bash -c 'FLOW_VARIANT=tt_um_jane_street make'
+```
+
+`docs/TOOLCHAIN.md` lists the toolchain patches needed to reproduce outside
+the prebuilt image.

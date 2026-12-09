@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+"""jas - the Jane Street protocol emulator assembler.
+
+WHAT THIS IS
+    An assembler for the protocol engine's instruction word. The protocol
+    of a serial bus is a program in this language, and the program is
+    loaded into the chip's instruction memory after fabrication. That is
+    the whole point of the chip: the protocol is in the program, not in
+    the silicon.
+
+THE INSTRUCTION WORD
+    A 32-bit word. The opcode is one-hot in bits [31:26]. The operands
+    live in the low bits:
+
+        [11:0]   DELAY   the cycle count to wait after this instruction
+        [12]      LEVEL   the level a WAIT waits for
+        [17:13]  PIN     the pin index for a pin operation
+        [18]      COND    the jump is conditional on the pin
+
+    A jump uses those bits differently, because it has nothing to drive
+    and nothing to wait for:
+
+        [23:7]   TARGET  the instruction index to jump to
+        [6]      LEVEL   the level the pin must reach for the jump
+
+THE SIDE-SET IS A SEPARATE WORD
+    Which pins the engine drives, and to what level, is NOT in the
+    instruction word. It is a second word, fetched at the next slot.
+
+    That is because the side-set mask needs one bit per pin. With 15
+    protocol pins the mask is 15 bits, and the side-set value is one
+    bit per pin in the low bits of its own word. Putting both in the
+    instruction word would not fit alongside a 12-bit delay.
+
+    So a side-setting instruction occupies TWO slots: the instruction,
+    then the side-set word. The assembler lays them out and the program
+    counter skips the side-set word automatically.
+
+    The 12-bit delay reaches 4095 cycles. At 60 MHz that is down to
+    about 14.6 kbaud, which covers every baud rate a serial protocol
+    uses.
+
+THE PIN MAP
+    14 protocol pins, numbered the way the chip numbers them:
+
+        0..3    the bidirectional protocol bus (drive and sample)
+        4..7    the sampled-only protocol inputs
+        8..13   the driven-only protocol outputs
+
+    The names below are aliases for those numbers.
+
+OUTPUT
+    A hex file, one 32-bit word per line, in instruction order. That is
+    exactly the order the chip's instruction memory holds, so the file
+    can be written straight into the engine's memory window.
+
+EXAMPLES
+    Write a UART transmitter that sends the byte in the OSR at 9600 baud
+    on pin 0, with the bit period in cycles:
+
+        .equ uart_bit_period, 6250
+        .include uart.asm
+        .org 0
+        set 0x55
+        jmp uart_tx_byte
+"""
+
+import argparse
+import re
+import sys
+
+# ── the pin aliases ──────────────────────────────────────────────────────
+
+PINS = {
+    # 0..3   the bidirectional protocol bus (drive and sample)
+    "tx0": 0, "tx1": 1, "tx2": 2, "tx3": 3,
+    # 4..7   the sampled-only protocol inputs
+    "rx0": 4, "rx1": 5, "rx2": 6, "rx3": 7,
+    # 8..13  the driven-only protocol outputs
+    "out0": 8, "out1": 9, "out2": 10, "out3": 11, "out4": 12, "out5": 13,
+}
+
+# The protocol-specific names. These are aliases for the pins above, so
+# a program can say CS_N instead of TX2 and still mean the same pin.
+#
+#   SPI:  SCLK on TX0, MOSI on TX1, MISO on RX0, CS_N on TX2
+#   I2C:  SCL on TX0, SDA on TX1, SDA_IN on RX0
+
+ALIASES = {
+    "sclk": "tx0",
+    "mosi": "tx1",
+    "miso": "rx0",
+    "cs_n": "tx2",
+    "scl": "tx0",
+    "sda": "tx1",
+    "sda_in": "rx0",
+}
+
+# ── the opcodes ──────────────────────────────────────────────────────────
+#
+# One-hot in bits [31:26].
+
+OPCODES = {
+    "nop": 0,
+    "set": 1,
+    "in": 2,
+    "out": 3,
+    "push": 4,
+    "pop": 5,
+    "wait": 6,
+    "jmp": 7,
+}
+
+# The opcode is ONE-HOT in bits [31:24].
+#
+# One-hot rather than binary because the decoder is then a set of
+# comparisons against literals instead of a priority encoder, which is
+# shallower and cheaper in gates.
+#
+# NOP is the exception: it is the ALL-ZERO word, not one-hot. That is
+# deliberate. An instruction memory that has been reset, or that has
+# never been written, holds NOP, and an all-zero word is the one thing
+# that can be relied on to mean "do nothing" with no decoding logic at
+# all. The decoder treats a zero opcode as NOP by falling through.
+ONE_HOT_OPCODES = {k: v for k, v in OPCODES.items() if k != "nop"}
+
+# The opcode field's width in the instruction word.
+OPCODE_BITS = 8
+OPCODE_SHIFT = 24
+
+
+def opcode_word(name):
+    """The one-hot opcode field for an operation."""
+    if name == "nop":
+        return 0
+    return 1 << OPCODES[name]
+
+
+def encode(op, delay=0, level=0, pin=0, cond=0, aux=False):
+    """Pack one instruction word.
+
+    The instruction word is:
+
+        [31:24]  OPCODE    one-hot
+        [23:8]   DELAY     16 bits -> 65535 cycles
+        [7:3]    PIN       5 bits
+        [2]      LEVEL     1 bit
+        [1]      COND      1 bit
+        [0]      AUX       the next slot is an auxiliary word
+    """
+    if not 0 <= delay <= 0xFFFF:
+        raise ValueError(f"delay {delay} does not fit in 16 bits")
+    if not 0 <= pin <= 0x1F:
+        raise ValueError(f"pin {pin} does not fit in 5 bits")
+
+    word = opcode_word(op) << OPCODE_SHIFT
+    word |= (delay & 0xFFFF) << 8
+    word |= (pin & 0x1F) << 3
+    word |= (level & 0x1) << 2
+    word |= (cond & 0x1) << 1
+    word |= (1 if aux else 0)
+    return word & 0xFFFFFFFF
+
+
+def encode_aux(mask, value):
+    """Pack an auxiliary word: the side-set mask and value.
+
+        [29:15]  SIDE_MASK   which pins the side-set applies to
+        [14:0]   SIDE_VALUE  the level of each of those pins
+    """
+    if not 0 <= mask <= 0x7FFF:
+        raise ValueError(f"side mask {mask:#x} does not fit in 15 bits")
+    word = (mask & 0x7FFF) << 15
+    word |= value & 0x7FFF
+    return word & 0xFFFFFFFF
+
+
+def encode_target(target):
+    """Pack a jump's auxiliary word: the target instruction index.
+
+    The target is the engine's program counter width, which is six bits
+    for a 64-word instruction memory.
+    """
+    if not 0 <= target <= 0x3F:
+        raise ValueError(f"jump target {target} does not fit in 6 bits "
+                         f"(the instruction memory is 64 words)")
+    return target & 0x3F
+
+
+def parse_pin(tok):
+    """A pin token: a number, an alias name, or a protocol name."""
+    tok = tok.strip()
+    key = tok.lower()
+    if key in ALIASES:
+        key = ALIASES[key]
+    if key in PINS:
+        return PINS[key]
+    if key.startswith("pin"):
+        key = key[3:]
+    try:
+        return int(key, 0)
+    except ValueError:
+        raise ValueError(f"unknown pin '{tok}'")
+
+
+def parse_mask(toks, asm=None):
+    """A side-set mask: a pin list, or a number."""
+    if len(toks) == 1:
+        try:
+            if asm is not None:
+                return asm.value(toks[0])
+            return int(toks[0], 0)
+        except ValueError:
+            pass
+    mask = 0
+    for t in toks:
+        mask |= 1 << parse_pin(t)
+    return mask
+
+
+class Assembler:
+    def __init__(self):
+        self.words = {}       # address -> word
+        self.labels = {}      # name -> address
+        self.symbols = {}     # name -> constant value
+        self.next_addr = 0
+
+    def emit(self, word):
+        if isinstance(word, tuple):
+            # A jump placeholder: the label is not resolved yet.
+            self.words[self.next_addr] = word
+        else:
+            self.words[self.next_addr] = word & 0xFFFFFFFF
+        self.next_addr += 1
+        return self.next_addr - 1
+
+    def label(self, name):
+        self.labels[name] = self.next_addr
+
+    def resolve(self, name):
+        if name in self.labels:
+            return self.labels[name]
+        raise ValueError(f"undefined label '{name}'")
+
+    def value(self, tok):
+        """A numeric token: a literal, or a named constant."""
+        tok = tok.strip()
+        if tok in self.symbols:
+            return self.symbols[tok]
+        try:
+            return int(tok, 0)
+        except ValueError:
+            raise ValueError(f"unknown symbol '{tok}'")
+
+
+# ── the directives ───────────────────────────────────────────────────────
+
+def do_org(asm, rest):
+    addr = asm.value(rest.strip())
+    asm.next_addr = addr
+
+
+def do_equ(asm, rest):
+    # .equ NAME, VALUE
+    parts = [p.strip() for p in rest.split(",", 1)]
+    if len(parts) != 2:
+        raise ValueError(".equ needs a name and a value")
+    asm.symbols[parts[0]] = asm.value(parts[1])
+
+
+def do_include(asm, rest, includes):
+    path = rest.strip()
+    if path in includes:
+        raise ValueError(f"recursive include of '{path}'")
+    includes.add(path)
+    with open(path) as f:
+        for line in f:
+            assemble_line(asm, line, includes)
+
+
+def do_label(asm, rest):
+    asm.label(rest.strip().rstrip(":"))
+
+
+def do_word(asm, rest):
+    for tok in rest.split(","):
+        asm.emit(asm.value(tok))
+
+
+def do_reserve(asm, rest):
+    n = asm.value(rest.strip())
+    for _ in range(n):
+        asm.emit(0)
+
+
+# ── the instructions ─────────────────────────────────────────────────────
+
+def do_set(asm, rest):
+    # set <value>
+    #
+    # The value goes in the auxiliary word, because the instruction word
+    # has no room for a value field alongside a 16-bit delay.
+    value = asm.value(rest.strip().split(",")[0])
+    asm.emit(encode("set", aux=True))
+    asm.emit(value & 0x7F)
+
+
+def do_in(asm, rest):
+    # in [pin]
+    #
+    # With no argument, the engine samples the pin named by its own
+    # PIN_MAP register -- which is how a program that changes pin at
+    # run time works. With a pin argument, the instruction names the
+    # pin directly.
+    tok = rest.strip()
+    if tok:
+        pin = parse_pin(tok)
+    else:
+        pin = 0    # the PIN_MAP register's value is used at run time
+    asm.emit(encode("in", pin=pin))
+
+
+def do_out(asm, rest):
+    # out [pins]
+    #
+    # OUT drives the masked pins to the OSR's bit 0 and then shifts the
+    # OSR left. The pins come from the auxiliary word's mask; the
+    # VALUE is ignored, because the OSR supplies the level.
+    #
+    # With no argument, the mask is pin 0 -- which is where a UART
+    # line lives.
+    tok = rest.strip()
+    if tok:
+        pins = [parse_pin(t) for t in tok.split()]
+    else:
+        pins = [0]
+    mask = 0
+    for p in pins:
+        mask |= 1 << p
+    asm.emit(encode("out", aux=True))
+    asm.emit(encode_aux(mask, 0))
+
+
+def do_push(asm, rest):
+    asm.emit(encode("push"))
+
+
+def do_pop(asm, rest):
+    asm.emit(encode("pop"))
+
+
+def do_wait(asm, rest):
+    # wait pin, level
+    parts = [p.strip() for p in rest.split(",")]
+    pin = parse_pin(parts[0])
+    level = 0
+    if len(parts) > 1:
+        level = 1 if parts[1].lower() in ("1", "high", "hi") else 0
+    asm.emit(encode("wait", pin=pin, level=level))
+
+
+def do_jmp(asm, rest):
+    # jmp label | jmp label, pin, level
+    #
+    # A jump's target goes in the auxiliary word, so this emits TWO
+    # words: the instruction, then the target.
+    parts = [p.strip() for p in rest.split(",")]
+    target_tok = parts[0]
+    pin, level, cond = 0, 0, 0
+    if len(parts) > 1:
+        pin = parse_pin(parts[1])
+        cond = 1
+        if len(parts) > 2:
+            level = 1 if parts[2].lower() in ("1", "high", "hi") else 0
+    if target_tok.startswith("."):
+        # A local label, resolved by the caller.
+        asm.emit(("local", target_tok, pin, level, cond))
+    else:
+        asm.emit(("label", target_tok, pin, level, cond))
+
+
+def do_side(asm, rest):
+    # side <pins> [, <value>]
+    #
+    # This emits TWO words: the instruction, then the auxiliary word.
+    # The instruction carries the AUX flag; the auxiliary word carries
+    # the side-set mask and the side-set value.
+    #
+    # The engine's program counter skips the auxiliary word, so the
+    # program never has to think about it.
+    parts = [p.strip() for p in rest.split(",")]
+    pin_toks = parts[0].split()
+    pins = [parse_pin(t) for t in pin_toks]
+    mask = 0
+    value_bits = 0
+    for p in pins:
+        mask |= 1 << p
+    value = 1
+    if len(parts) > 1 and parts[1]:
+        value = asm.value(parts[1])
+    for p in pins:
+        if value:
+            value_bits |= 1 << p
+
+    asm.emit(encode("nop", aux=True))
+    asm.emit(encode_aux(mask, value_bits))
+
+
+def do_delay(asm, rest):
+    # delay <count>
+    asm.emit(encode("nop", delay=asm.value(rest.strip())))
+
+
+# ── the line dispatcher ─────────────────────────────────────────────────
+
+SIMPLE = {
+    "set": do_set, "in": do_in, "out": do_out,
+    "push": do_push, "pop": do_pop, "wait": do_wait,
+}
+
+
+def assemble_line(asm, line, includes):
+    line = line.split(";")[0].split("//")[0].strip()
+    if not line:
+        return
+
+    parts = line.split(None, 1)
+    raw = parts[0]
+    mnemonic = raw.lower()
+    rest = parts[1] if len(parts) > 1 else ""
+
+    # A LABEL
+    #
+    # "name:" is a label. "name" on its own line is also a label, but
+    # only if the rest of the line is empty -- otherwise it is an
+    # instruction whose name happens to not be a mnemonic.
+    if raw.endswith(":"):
+        asm.label(raw[:-1])
+        return
+
+    if mnemonic == ".org":
+        do_org(asm, rest)
+    elif mnemonic in (".equ", ".set"):
+        do_equ(asm, rest)
+    elif mnemonic == ".include":
+        do_include(asm, rest, includes)
+    elif mnemonic == ".word":
+        do_word(asm, rest)
+    elif mnemonic == ".reserve":
+        do_reserve(asm, rest)
+    elif mnemonic == ".label":
+        do_label(asm, rest)
+    elif mnemonic in SIMPLE:
+        SIMPLE[mnemonic](asm, rest)
+    elif mnemonic == "jmp":
+        do_jmp(asm, rest)
+    elif mnemonic == "side":
+        do_side(asm, rest)
+    elif mnemonic == "delay":
+        do_delay(asm, rest)
+    elif mnemonic.startswith("."):
+        pass    # an unknown directive is ignored
+    else:
+        # A bare label on its own line, with nothing after it.
+        asm.label(raw)
+
+
+def resolve_jumps(asm):
+    """Patch the placeholder jump words now that every label is known.
+
+    A jump is two words: the instruction, then the auxiliary word that
+    carries the target. The placeholder sits in the instruction's slot
+    and the target word is inserted right after it.
+
+    The insertion SHIFTS every later instruction up by one, so the
+    labels have to move with their code. That means the targets have
+    to be computed against the FINAL layout.
+
+    The layout is computed ANALYTICALLY instead, in one pass:
+
+      1. Count the jumps. Each jump occupies two slots, so the final
+         address of any original address a is a plus the number of
+         jumps that come BEFORE it. That gives the final layout
+         without mutating anything.
+      2. Resolve the labels against that final layout.
+      3. Lay the words out.
+    """
+    # ── pass 1: the final address of every original address ──────
+    #
+    # A jump at original address j occupies two final slots, so every
+    # original address after j shifts up by one.
+    jump_addrs = sorted(a for a, w in asm.words.items()
+                         if isinstance(w, tuple))
+
+    def final_addr(a):
+        """The final address of an original address."""
+        shift = 0
+        for j in jump_addrs:
+            if a > j:
+                shift += 1
+        return a + shift
+
+    # ── pass 2: the final address of every label ─────────────────
+    final_labels = {name: final_addr(addr)
+                    for name, addr in asm.labels.items()}
+
+    # ── pass 3: lay the words out ────────────────────────────────
+    new_words = {}
+    for a, w in asm.words.items():
+        fa = final_addr(a)
+        if isinstance(w, tuple):
+            kind, name, pin, level, cond = w
+            if kind != "label":
+                raise ValueError(
+                    f"local label '{name}' is not supported here")
+            new_words[fa] = encode("jmp", pin=pin, level=level, cond=cond,
+                                   aux=True)
+            # The auxiliary word with the target goes in the next slot.
+            if name not in final_labels:
+                raise ValueError(f"undefined label '{name}'")
+            new_words[fa + 1] = encode_target(final_labels[name])
+        else:
+            new_words[fa] = w
+
+    asm.words = new_words
+    asm.labels = final_labels
+
+
+def shift_words_after(asm, addr, inserts):
+    """Insert words at the given addresses, shifting the rest up.
+
+    `inserts` maps an address to the word to put there. Everything at or
+    after the insertion points moves up to make room.
+    """
+    if not inserts:
+        return
+    points = sorted(inserts)
+    new_words = {}
+    for a, w in asm.words.items():
+        if a in inserts:
+            continue
+        shift = 0
+        for p in points:
+            if a > p:
+                shift += 1
+        new_words[a + shift] = w
+    for p, w in inserts.items():
+        new_words[p] = w
+    asm.words = new_words
+    # The labels after the insertion points move with their code.
+    for name, la in list(asm.labels.items()):
+        shift = 0
+        for p in points:
+            if la > p:
+                shift += 1
+        if shift:
+            asm.labels[name] = la + shift
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="assemble a protocol program for the Jane Street "
+                    "protocol emulator")
+    ap.add_argument("source", help="the .asm source file")
+    ap.add_argument("-o", "--output", required=True, help="the .hex output")
+    ap.add_argument("--listing", help="write a human-readable listing here")
+    args = ap.parse_args()
+
+    asm = Assembler()
+    includes = set()
+
+    with open(args.source) as f:
+        for line in f:
+            assemble_line(asm, line, includes)
+
+    resolve_jumps(asm)
+
+    if not asm.words:
+        print(f"jas: {args.source} assembled to zero instructions",
+              file=sys.stderr)
+        return 1
+
+    top = max(asm.words) + 1
+    with open(args.output, "w") as out:
+        for addr in range(top):
+            out.write(f"{asm.words.get(addr, 0):08x}\n")
+
+    if args.listing:
+        with open(args.listing, "w") as out:
+            for addr in sorted(asm.words):
+                word = asm.words[addr]
+                names = [n for n, a in asm.labels.items() if a == addr]
+                tag = f" <{','.join(names)}>" if names else ""
+                out.write(f"{addr:04x}  {word:08x}{tag}\n")
+
+    print(f"jas: {args.source} -> {args.output} "
+          f"({len(asm.words)} words, {top} slots)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
