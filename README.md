@@ -22,7 +22,8 @@ That is the whole idea, and it is what the competition asked for:
 | | |
 |---|---|
 | Process | IHP 130 nm CMOS5L, via Tiny Tapeout |
-| Tiles | 8x4 (about 1.0 mm²) |
+| Tiles | 8x4 |
+| Die | 1724 × 711 µm (1.225 mm²) |
 | Top module | `tt_um_jane_street` |
 | Protocol pins | 15 (5 bidirectional, 4 sampled, 6 driven) |
 | Host pins | the remaining 9 (write strobe, address, data, ack) |
@@ -30,6 +31,28 @@ That is the whole idea, and it is what the competition asked for:
 | Instructions | 9 operations, a 32-bit word |
 
 The full description is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Tapeout status
+
+The physical design closes. Measured from the final run:
+
+| check | result |
+|---|---|
+| Routing DRC | **0 violations** |
+| Setup / hold slack | **+5.042 ns / +0.132 ns** |
+| Setup / hold violations | **0 / 0** |
+| KLayout DRC | 29 rule tables; every geometry rule clean |
+| Power | 40.96 mW |
+| GDSII | 64 MB, streamed out |
+
+Four minimum-*density* findings remain on Metal2/3/4 and TopMetal1, because
+the IHP PDK ships only Metal1 fill cells — there is nothing to place on the
+higher layers. That is a PDK limitation, not a design defect, and it is
+recorded rather than hidden. The full picture, including what is **not**
+claimed, is in [docs/FLOW-STATUS.md](docs/FLOW-STATUS.md).
+
+The artefact set (GDS, DEF, LEF, ODB, netlists, SDF/LIB at three corners,
+SPEF, metrics) is published on the Releases page.
 
 ## Writing a program
 
@@ -102,9 +125,9 @@ Both of these were found by a test failing, and both are described in
 
 ```
 src/          the RTL
-  project.v     the top level -- the pin map and the host bus
-  pio.v         the protocol engine bank
-  config.json   the OpenLane configuration
+  project.sv     the top level -- the pin map and the host bus
+  pio.sv         the protocol engine bank
+  config.json    the OpenLane configuration
 
 tools/
   jas.py        the assembler
@@ -122,6 +145,8 @@ docs/
   ARCHITECTURE.md  how the chip works
   VERIFICATION.md  how it is verified, and what is not
   AREA-BUDGET.md   why the design is the size it is
+  FLOW-STATUS.md   the physical flow: what closed, what did not
+  TOOLCHAIN.md     the two toolchain upgrades the flow needed
 ```
 
 ## Licence

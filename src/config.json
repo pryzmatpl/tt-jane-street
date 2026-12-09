@@ -1,6 +1,9 @@
 {
   "//": "Only export pin area in LEF (without any connected nets)",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "//RT_MAX_LAYER": "Route up to TopMetal1 (the 5th and last routing layer). With the default Metal4 cap this dense die (50k instances in 1.2 mm2) cannot be routed: the global router reports 40504 DRC violations. TopMetal1 lets detailed routing converge to 0.",
+  "RT_MAX_LAYER": "TopMetal1",
+  "//PL_TARGET_DENSITY_PCT": "65, not the default 60. At 60 the placer packs the cells so tightly that the router cannot find a legal detailed route. See docs/FLOW-STATUS.md.",
+  "PL_TARGET_DENSITY_PCT": 65,
   "CLOCK_PERIOD": 17,
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
