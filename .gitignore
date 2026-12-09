@@ -12,3 +12,16 @@ sim_build/
 # Assembler output
 *.hex
 !programs/*.hex
+
+# Physical design artefacts (large -- published as a GitHub Release asset)
+runs/
+gds/
+*.gds
+*.gds.gz
+def/
+lef/
+odb/
+*.odb
+spef/
+sdf/
+lib/
