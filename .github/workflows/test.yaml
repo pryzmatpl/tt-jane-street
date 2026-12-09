@@ -23,6 +23,17 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
+      # The flow-configuration guard checks that RT_MAX_LAYER survives
+      # tt-support-tools' config merge. It needs a tt-support-tools
+      # checkout to read the tech table from -- the same commit the GDS
+      # build uses, so the check is about what CI actually runs.
+      - name: Checkout tt-support-tools
+        uses: actions/checkout@v7
+        with:
+          repository: piotroxp/tt-support-tools
+          ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
+          path: /tmp/tt-support-tools
+
       - name: Run tests
         run: |
           cd test
