@@ -18,7 +18,11 @@ PYTHON ?= python3
 IVERILOG ?= iverilog
 VVP ?= vvp
 
-.PHONY: all test test-jas test-rtl programs clean
+# Paths are relative to the REPO ROOT, not to this directory, so that
+# `make -C test` works as well as `make -f test/Makefile`.
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+
+.PHONY: all test test-jas test-rtl test-cocotb programs clean
 
 all: test
 
@@ -29,7 +33,7 @@ test: test-jas test-rtl
 # No simulator needed, so these always run.
 
 test-jas:
-	$(PYTHON) -m pytest test/test_jas.py -v
+	cd $(ROOT) && $(PYTHON) -m pytest test/test_jas.py -v
 
 # ── the RTL testbench ───────────────────────────────────────────────
 #
@@ -40,10 +44,37 @@ test-jas:
 test-rtl:
 	@if command -v $(IVERILOG) >/dev/null 2>&1; then \
 	    $(IVERILOG) -g2012 -o /tmp/tb_jane_street.vvp \
-	        src/project.v src/pio.v test/tb_jane_street.v && \
+	        $(ROOT)/src/project.sv $(ROOT)/src/pio.sv \
+	        $(ROOT)/test/tb_jane_street.v && \
 	    $(VVP) /tmp/tb_jane_street.vvp; \
 	else \
 	    echo "SKIP  the RTL testbench (no $(IVERILOG) on this machine)"; \
+	fi
+
+# ── the cocotb test ────────────────────────────────────────────────
+#
+# This is the test the Tiny Tapeout CI runs: the chip is driven
+# through the HOST BUS exactly the way a program loader would drive
+# it, so it exercises the whole path -- the host bus, the register
+# window, the engine, and the pins.
+
+test-cocotb:
+	@if python3 -c "import cocotb" 2>/dev/null; then \
+	    cd $(ROOT)/test && \
+	    $(MAKE) -f $(COCOTB_MAKEFILES)/Makefile.sim \
+	        SIM=icarus TOPLEVEL_LANG=verilog \
+	        VERILOG_SOURCES="$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_jane_street.v" \
+	        TOPLEVEL=tb_jane_street MODULE=test \
+	        COMPILE_ARGS="-g2012" \
+	        export PYTHONPATH=$(ROOT)/test:$$PYTHONPATH && \
+	        $(MAKE) -f $(COCOTB_MAKEFILES)/Makefile.sim \
+	            SIM=icarus TOPLEVEL_LANG=verilog \
+	            VERILOG_SOURCES="$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_jane_street.v" \
+	            TOPLEVEL=tb_jane_street MODULE=test \
+	            COMPILE_ARGS="-g2012" && \
+	    python3 -m cocotb_tools.check_results results.xml; \
+	else \
+	    echo "SKIP  the cocotb test (no cocotb on this machine)"; \
 	fi
 
 # ── the example programs ───────────────────────────────────────────
@@ -52,9 +83,9 @@ test-rtl:
 # build rather than a surprise.
 
 programs:
-	@for p in programs/*.asm; do \
-	    echo "jas $$p"; \
-	    $(PYTHON) tools/jas.py $$p -o /tmp/$$(basename $$p .asm).hex; \
+	@for p in $(ROOT)/programs/*.asm; do \
+	    echo "jas $p"; \
+	    $(PYTHON) $(ROOT)/tools/jas.py $p -o /tmp/$(basename $p .asm).hex; \
 	done
 
 clean:

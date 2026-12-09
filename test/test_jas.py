@@ -25,11 +25,62 @@ import jas  # noqa: E402
 
 # ── the instruction format ────────────────────────────────────────────
 
-def test_the_opcode_is_one_hot_in_the_top_six_bits():
-    """The opcode is compared against literals, so it must be one-hot."""
-    for name, value in jas.OPCODES.items():
-        assert bin(value).count("1") == 1, f"{name} is not one-hot"
-        assert value < 64, f"{name} does not fit in six bits"
+def test_the_opcode_is_one_hot_in_the_top_eight_bits():
+    """The opcode is compared against literals, so it must be one-hot.
+
+    NOP is the exception: it is the ALL-ZERO word, not one-hot. An
+    instruction memory that has been reset holds NOP, and an all-zero
+    word is the one thing that can be relied on to mean "do nothing"
+    with no decoding logic at all.
+
+    The check is on the ENCODED word, not on the assembler's internal
+    table: the table holds the opcode's BIT INDEX, and the encoder
+    turns it into the one-hot field. What reaches the silicon is the
+    one-hot field, so that is what is pinned down here.
+    """
+    for name in jas.OPCODES:
+        word = jas.encode(name)
+        opcode = (word >> 24) & 0xFF
+        if name == "nop":
+            assert opcode == 0, "nop must be the all-zero opcode"
+            continue
+        assert bin(opcode).count("1") == 1, \
+            f"{name} does not encode to a one-hot opcode: {opcode:#04x}"
+        assert opcode != 0, f"{name} encodes to the nop opcode"
+
+    # The opcode field is the top eight bits of the word.
+    assert jas.OPCODE_BITS == 8
+    assert jas.OPCODE_SHIFT == 24
+
+
+def test_the_encoded_opcodes_are_the_ones_the_chip_decodes():
+    """The assembler's opcodes must be the chip's opcodes, exactly.
+
+    This is the whole contract between the assembler and the silicon.
+    If the chip decodes 0x08 for OUT and the assembler emits 0x04 for
+    it, then every OUT in every program becomes an IN, and the symptom
+    is a chip that speaks a protocol nobody wrote -- the failure mode
+    this whole project exists to avoid.
+
+    The chip's opcodes are one-hot in the top eight bits:
+    NOP 0x00, SET 0x02, IN 0x04, OUT 0x08, PUSH 0x10, POP 0x20,
+    WAIT 0x40, JMP 0x80.
+    """
+    expected = {
+        "nop":  0x00,
+        "set":  0x02,
+        "in":   0x04,
+        "out":  0x08,
+        "push": 0x10,
+        "pop":  0x20,
+        "wait": 0x40,
+        "jmp":  0x80,
+    }
+    for name, opcode in expected.items():
+        word = jas.encode(name)
+        assert (word >> 24) & 0xFF == opcode, \
+            f"{name} encodes to opcode {((word >> 24) & 0xFF):#04x}, " \
+            f"but the chip decodes {opcode:#04x}"
 
 
 def test_the_delay_field_is_sixteen_bits():
@@ -40,11 +91,11 @@ def test_the_delay_field_is_sixteen_bits():
     emulator that cannot speak UART is not a protocol emulator.
     """
     word = jas.encode("nop", delay=6250)
-    assert (word >> 10) & 0xFFFF == 6250
+    assert (word >> 8) & 0xFFFF == 6250
 
     # And the top of the range fits too.
     word = jas.encode("nop", delay=0xFFFF)
-    assert (word >> 10) & 0xFFFF == 0xFFFF
+    assert (word >> 8) & 0xFFFF == 0xFFFF
 
 
 def test_a_delay_that_is_too_big_is_refused():
@@ -54,7 +105,7 @@ def test_a_delay_that_is_too_big_is_refused():
 
 def test_the_pin_field_is_five_bits():
     word = jas.encode("in", pin=31)
-    assert (word >> 5) & 0x1F == 31
+    assert (word >> 3) & 0x1F == 31
     with pytest.raises(ValueError):
         jas.encode("in", pin=32)
 
@@ -81,11 +132,17 @@ def test_the_side_set_value_is_one_bit_per_pin():
 
 
 def test_the_auxiliary_flag_is_in_the_instruction():
+    """The AUX flag is bit 0 of the instruction word.
+
+    It is bit 0 because bit 0 is the one bit in the instruction word
+    that nothing else needs: the opcode is above it, the delay is
+    above that, and the pin and the level are above that.
+    """
     word = jas.encode("nop", aux=True)
-    assert (word >> 2) & 1 == 1
+    assert word & 1 == 1
 
     word = jas.encode("nop", aux=False)
-    assert (word >> 2) & 1 == 0
+    assert word & 1 == 0
 
 
 def test_a_jump_target_is_six_bits():
@@ -140,7 +197,7 @@ def test_a_side_set_instruction_takes_two_slots():
     assert len(asm.words) == 2
 
     # The instruction carries the AUX flag.
-    assert (asm.words[0] >> 2) & 1 == 1
+    assert asm.words[0] & 1 == 1
     # The auxiliary word carries the mask and the value.
     assert (asm.words[1] >> 15) & 0x7FFF == 1       # the mask
     assert asm.words[1] & 0x7FFF == 1               # the value
@@ -161,6 +218,18 @@ def test_a_jump_target_accounts_for_the_slots_the_jumps_themselves_take():
     This is the case that a naive assembler gets wrong: the label's
     address depends on how many jumps come before it, because each
     jump takes an extra slot for its target.
+
+    The layout, once the jump targets are inserted, is:
+
+        0  delay 1        <- start
+        1  jmp start
+        2  target = 0
+        3  delay 1        <- second
+        4  jmp second
+        5  target = 3
+
+    The second jump's target is 3, not 2: the first jump's auxiliary
+    word occupies slot 2, so everything after it moved up by one.
     """
     asm = assemble(
         "start:\n"
@@ -170,23 +239,21 @@ def test_a_jump_target_accounts_for_the_slots_the_jumps_themselves_take():
         "  delay 1\n"
         "  jmp second\n"
     )
-    # start = 0, delay = 1, jmp = 2, target = 3, second = 4,
-    # delay = 5, jmp = 6, target = 7.
     assert asm.labels["start"] == 0
-    assert asm.labels["second"] == 4
+    assert asm.labels["second"] == 3
 
     # The first jump targets start, which is 0.
-    assert asm.words[3] == 0
-    # The second jump targets second, which is 4 -- not 3, which is
+    assert asm.words[2] == 0
+    # The second jump targets second, which is 3 -- not 2, which is
     # where it would be if the first jump's target word did not count.
-    assert asm.words[7] == 4
+    assert asm.words[5] == 3
 
 
 def test_the_delay_survives_the_assembly():
     """The delay must survive the whole path, not just the encoder."""
     asm = assemble(".equ period, 6250\ndelay period\n")
     word = asm.words[0]
-    assert (word >> 10) & 0xFFFF == 6250
+    assert (word >> 8) & 0xFFFF == 6250
 
 
 def test_an_include_shares_the_symbol_table():
@@ -207,7 +274,7 @@ def test_an_include_shares_the_symbol_table():
                 jas.assemble_line(asm, line, set())
         jas.resolve_jumps(asm)
 
-        assert (asm.words[0] >> 10) & 0xFFFF == 1234
+        assert (asm.words[0] >> 8) & 0xFFFF == 1234
 
 
 def test_a_label_with_a_colon_is_a_label():
@@ -255,4 +322,4 @@ def test_the_uart_program_can_express_a_9600_baud_bit_period():
         ".equ uart_bit_period, 6250\n"
         "delay uart_bit_period\n"
     )
-    assert (asm.words[0] >> 10) & 0xFFFF == 6250
+    assert (asm.words[0] >> 8) & 0xFFFF == 6250

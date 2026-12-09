@@ -116,21 +116,33 @@
 //     wdata[31:0] the write data
 //     rdata[31:0] the read data, valid when rvalid is high
 //
-//   The address map is documented in docs/ARCHITECTURE.md:
+//   THE ADDRESS MAP
 //
-//     BASE + engine*ENGINE_STRIDE + offset
+//   The host gives us a 4-bit WINDOW REGISTER. The chip keeps the
+//   ENGINE the window is showing, and the INSTRUCTION INDEX the
+//   program loader is pointing at, in registers of its own, so the
+//   narrow host bus can reach the whole register map and the whole
+//   instruction memory.
 //
-//   with the offsets inside an engine's window:
+//     window 0  PC         the program counter
+//     window 1  OSR        the output shift register
+//     window 2  ISR        the input shift register
+//     window 3  DELAY      the delay counter
+//     window 4  PIN_MAP    the pin the engine reads
+//     window 5  ENABLE     the engine's enable bit
+//     window 6  IRQ_FLAG   the engine's interrupt flag
+//     window 7  PIN_OUT    the pins the engine drives, read-only
+//     window 8  ENGINE     which engine the window is showing
+//     window 9  INSTR_ADDR which instruction word INSTR_DATA writes
+//     window A  INSTR_DATA the instruction word itself
 //
-//     0x00  PC         the program counter
-//     0x04  OSR        the output shift register
-//     0x08  ISR        the input shift register
-//     0x0C  DELAY      the delay counter
-//     0x10  PIN_MAP    the pin the engine reads
-//     0x14  ENABLE     the engine's enable bit
-//     0x18  IRQ_FLAG   the engine's interrupt flag
-//     0x1C  PIN_OUT    the pins the engine drives, read-only
-//     0x20  INSTR[n]   the instruction memory, n = 0..WORDS-1
+//   The host sets ENGINE once, then loads a program by writing
+//   INSTR_ADDR and INSTR_DATA repeatedly. The instruction memory is
+//   64 words and does not fit in a 4-bit window, which is exactly why
+//   it is reached through an index register rather than through the
+//   address.
+//
+//   See docs/ARCHITECTURE.md.
 
 `default_nettype none
 
@@ -145,7 +157,7 @@ module jane_street_pio #(
 
     // ── the host register bus ───────────────────────────────────
     input  wire                we,
-    input  wire [7:0]          addr,
+    input  wire [3:0]          addr,       // the window register
     input  wire [31:0]         wdata,
     output wire [31:0]         rdata,
     output wire                rvalid,
@@ -215,16 +227,37 @@ module jane_street_pio #(
   // written, holds NOP, and an all-zero word is the one thing that can
   // be relied on to mean "do nothing" with no decoding logic at all.
 
+  //
+  // THE OPCODE FIELD IS ONE-HOT.
+  //
+  // The instruction word holds the opcode as ONE-HOT: the opcode N is
+  // the bit pattern (1 << N) in bits [31:24]. That is what the
+  // assembler emits, and the constants here have to match it.
+  //
+  // The constants used to be BINARY (OP_SET = 1, OP_OUT = 3, ...),
+  // which never matched what the assembler produced, so every opcode
+  // comparison in the engine failed and no instruction ever did
+  // anything. The engine ran, and the program counter moved, and
+  // nothing else happened.
   /* verilator lint_off UNUSEDPARAM */
-  localparam [7:0] OP_NOP =  8'd0;
+  localparam [7:0] OP_NOP =  8'h00;   // the all-zero word
   /* verilator lint_on UNUSEDPARAM */
-  localparam [7:0] OP_SET =  8'd1;
-  localparam [7:0] OP_IN  =  8'd2;
-  localparam [7:0] OP_OUT =  8'd3;
-  localparam [7:0] OP_PUSH=  8'd4;
-  localparam [7:0] OP_POP =  8'd5;
-  localparam [7:0] OP_WAIT=  8'd6;
-  localparam [7:0] OP_JMP =  8'd7;
+  localparam [7:0] OP_SET =  8'h02;   // 1 << 1
+  localparam [7:0] OP_IN  =  8'h04;   // 1 << 2
+  localparam [7:0] OP_OUT =  8'h08;   // 1 << 3
+  localparam [7:0] OP_PUSH=  8'h10;   // 1 << 4
+  localparam [7:0] OP_POP =  8'h20;   // 1 << 5
+  localparam [7:0] OP_WAIT=  8'h40;   // 1 << 6
+  localparam [7:0] OP_JMP =  8'h80;   // 1 << 7
+  // SIDE has no opcode of its own: a NOP with the AUX bit set IS the
+  // side-set instruction. JMP is the only other instruction that uses
+  // the auxiliary word, and it has its own opcode, so there is no
+  // ambiguity.
+  //
+  // The side-set PERSISTS until the next SIDE. That is why it cannot
+  // be "whatever the current instruction's auxiliary word happens to
+  // be": an ordinary instruction with an auxiliary word would wipe
+  // the side-set the program had just established.
 
   // ── the host write decode ────────────────────────────────────
   logic                wr_commit;
@@ -234,13 +267,63 @@ module jane_street_pio #(
   logic                wr_is_instr;
   logic [PC_W-1:0]     wr_word_idx;
 
-  // The instruction memory starts at 0x20 inside an engine's window.
-  localparam [31:0] INSTR_BASE = 32'd32;
+  // The window registers.
+  localparam [3:0] HR_PC       = 4'd0;
+  localparam [3:0] HR_OSR      = 4'd1;
+  localparam [3:0] HR_ISR      = 4'd2;
+  localparam [3:0] HR_DELAY    = 4'd3;
+  localparam [3:0] HR_PIN_MAP  = 4'd4;
+  localparam [3:0] HR_ENABLE   = 4'd5;
+  localparam [3:0] HR_IRQ_FLAG = 4'd6;
+  localparam [3:0] HR_PIN_OUT  = 4'd7;
+  localparam [3:0] HR_ENGINE   = 4'd8;
+  localparam [3:0] HR_INSTR_A  = 4'd9;
+  localparam [3:0] HR_INSTR_D  = 4'd10;
 
-  assign wr_engine   = addr[7:8-IDX_W];
-  assign wr_offset   = addr[7:0];
-  assign wr_is_instr = ({24'd0, addr[7:0]} >= INSTR_BASE);
-  assign wr_word_idx = addr[OFFSET_W-1:0] - INSTR_BASE;
+  // The engine the host window is showing, and the instruction index
+  // the program loader is pointing at. These are chip-side registers,
+  // not engine state: they say WHICH engine the window is showing and
+  // WHICH instruction word the loader is aiming at.
+  logic [IDX_W-1:0]    host_engine;
+  logic [PC_W-1:0]     host_instr_idx;
+
+  assign wr_engine   = host_engine;
+
+  // THE WRITE'S TARGET MUST BE CAPTURED WITH THE WRITE.
+  //
+  // The commit happens one cycle AFTER the strobe, and by then the
+  // host has already driven the NEXT transfer's address. Decoding
+  // the address at commit time therefore decoded the wrong
+  // register: an INSTR_ADDR write was committed as an instruction
+  // write, and the instruction index and the payload were both one
+  // transfer behind. Every word of every program landed one slot
+  // late.
+  //
+  // So the address and the index are latched WITH the data, and the
+  // commit uses the latched values.
+  logic               commit_is_instr;
+  logic [PC_W-1:0]    commit_word_idx;
+  logic [IDX_W-1:0]   commit_engine;
+
+  assign wr_is_instr = commit_is_instr;
+  assign wr_word_idx = commit_word_idx;
+
+  // The window register maps onto the offsets inside an engine's
+  // window. The offsets are kept at the original 0x00, 0x04, 0x08 ...
+  // spacing so the register map in docs/ARCHITECTURE.md is unchanged.
+  always_comb begin
+    unique case (addr)
+      HR_PC:       wr_offset = 8'h00;
+      HR_OSR:      wr_offset = 8'h04;
+      HR_ISR:      wr_offset = 8'h08;
+      HR_DELAY:    wr_offset = 8'h0C;
+      HR_PIN_MAP:  wr_offset = 8'h10;
+      HR_ENABLE:   wr_offset = 8'h14;
+      HR_IRQ_FLAG: wr_offset = 8'h18;
+      HR_PIN_OUT:  wr_offset = 8'h1C;
+      default:     wr_offset = 8'h00;
+    endcase
+  end
 
   // ── the read mux ─────────────────────────────────────────────
   logic [31:0]         rdata_mux;
@@ -255,21 +338,24 @@ module jane_street_pio #(
   logic                rd_valid_q;
   logic [31:0]         rd_data_q;
 
-  assign rd_engine = addr[7:8-IDX_W];
-  assign rd_offset = addr[7:0];
+  assign rd_engine = host_engine;
+  assign rd_offset = wr_offset;
 
   always_comb begin
     rdata_mux = 32'd0;
-    unique case (rd_offset)
-      8'h00: rdata_mux = pc_rd[rd_engine];
-      8'h04: rdata_mux = osr_rd[rd_engine];
-      8'h08: rdata_mux = isr_rd[rd_engine];
-      8'h0C: rdata_mux = {{(32-DELAY_W){1'b0}}, delay_rd[rd_engine]};
-      8'h10: rdata_mux = {{27'd0}, pin_map_rd[rd_engine]};
-      8'h14: rdata_mux = {{31'd0}, enabled_rd[rd_engine]};
-      8'h18: rdata_mux = {{31'd0}, irq_flag_rd[rd_engine]};
-      8'h1C: rdata_mux = side_val_rd[rd_engine];
-      default: rdata_mux = 32'd0;
+    unique case (addr)
+      HR_PC:       rdata_mux = pc_rd[rd_engine];
+      HR_OSR:      rdata_mux = osr_rd[rd_engine];
+      HR_ISR:      rdata_mux = isr_rd[rd_engine];
+      HR_DELAY:    rdata_mux = {{(32-DELAY_W){1'b0}}, delay_rd[rd_engine]};
+      HR_PIN_MAP:  rdata_mux = {{27'd0}, pin_map_rd[rd_engine]};
+      HR_ENABLE:   rdata_mux = {{31'd0}, enabled_rd[rd_engine]};
+      HR_IRQ_FLAG: rdata_mux = {{31'd0}, irq_flag_rd[rd_engine]};
+      HR_PIN_OUT:  rdata_mux = side_val_rd[rd_engine];
+      HR_ENGINE:   rdata_mux = {{(32-IDX_W){1'b0}}, host_engine};
+      HR_INSTR_A:  rdata_mux = {{(32-PC_W){1'b0}}, host_instr_idx};
+      HR_INSTR_D:  rdata_mux = 32'd0;   // write-only
+      default:     rdata_mux = 32'd0;
     endcase
   end
 
@@ -348,8 +434,8 @@ module jane_street_pio #(
       logic [31:0] ir;
       assign ir = instr_mem[pc];
 
-      // The opcode, one-hot in the top six bits.
-      logic [5:0] op;
+      // The opcode, one-hot in the top eight bits.
+      logic [7:0] op;
       assign op = ir[31:24];
 
       // DOES THE NEXT SLOT HOLD AN AUXILIARY WORD?
@@ -493,7 +579,7 @@ module jane_street_pio #(
           for (int w = 0; w < WORDS; w++) begin
             instr_mem[w] <= INSTR_NOP;
           end
-        end else if (wr_commit && (wr_engine == IDX_W'(g))) begin
+        end else if (wr_commit && (commit_engine == IDX_W'(g))) begin
           // ── the control-register writes ──────────────────────
           if (wr_is_instr) begin
             instr_mem[wr_word_idx] <= commit_data_q;
@@ -516,6 +602,24 @@ module jane_street_pio #(
                 enabled <= commit_data_q[0];
                 // Disabling the engine CLEARS ITS DELAY.
                 delay <= '0;
+                // DISABLING THE ENGINE RELEASES ITS PINS.
+                //
+                // The side-set is a REGISTER: once the program has set
+                // it, the mask and the value stay put, and the engine
+                // keeps driving the masked pins until something else
+                // changes them. If disabling the engine did not clear
+                // them, a stopped engine would leave the pins driven
+                // and holding the last level it set -- the host
+                // disables an engine to hand the wire back to the
+                // outside world, and a wire that is still driven by
+                // the chip is not handed back at all.
+                //
+                // This is a REAL failure and not a theoretical one: the
+                // cocotb test caught it. The chip drove the protocol
+                // pin, the host disabled the engine, and the pin was
+                // still driven.
+                side_reg_mask <= '0;
+                side_reg_val  <= '0;
               end
               8'h18: irq_flag <= 1'b0;
               default: ;
@@ -536,8 +640,25 @@ module jane_street_pio #(
             // The instruction executes. The side-set is captured and
             // registered, the shift registers take their next values,
             // and the program counter advances.
-            side_reg_mask <= side_mask;
-            side_reg_val  <= applied_side_val;
+            // The side-set PERSISTS between instructions, but two
+            // instructions SET it:
+            //
+            //   SIDE (a NOP with the AUX bit set) sets both the mask
+            //         and the level, from its auxiliary word.
+            //
+            //   OUT  sets the mask from its auxiliary word and the
+            //         level from the OSR's bit 0 -- the program says
+            //         WHICH pins to drive, and the OSR says what level
+            //         to drive them to.
+            //
+            // Every other instruction leaves the side-set alone, so
+            // an ordinary instruction with an auxiliary word (the SET
+            // instruction's value, for instance) cannot wipe the
+            // side-set the program had just established.
+            if (has_aux && ((op == OP_NOP) || (op == OP_OUT))) begin
+              side_reg_mask <= side_mask;
+              side_reg_val  <= applied_side_val;
+            end
             osr           <= next_osr;
             isr           <= next_isr;
             pc            <= next_pc;
@@ -559,6 +680,9 @@ module jane_street_pio #(
                 end
               end
               OP_JMP: begin
+`ifdef DBG_HOST
+                $display("   JMP op=%h jump=%b target=%h pc=%h", op, jump, target, pc);
+`endif
                 // A jump's auxiliary word holds the target, so the
                 // program counter moves to the target -- not to the
                 // target plus one.
@@ -582,22 +706,60 @@ module jane_street_pio #(
   endgenerate
 
   // ── the host write commit ────────────────────────────────────
+  //
+  // THE READ MECHANISM
+  //
+  // The host bus has a WRITE STROBE and no READ STROBE, so "no write"
+  // cannot mean "a read request": every idle cycle would look like a
+  // read and the chip would present read data forever. That is a real
+  // bug -- it made HOST_RVALID assert immediately after reset, with no
+  // host action at all.
+  //
+  // So the host READS BY WRITING the window register it wants to
+  // read. The chip performs the write as usual AND answers with the
+  // value one cycle later, with rvalid high. That is unambiguous: a
+  // read is a write, and the host already has to know which register
+  // it wants.
+  //
+  // The one exception is INSTR_DATA, a 32-bit write port into the
+  // instruction memory: writing it must not be mistaken for a read,
+  // so it gets no read answer.
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      wr_commit     <= 1'b0;
-      commit_data_q <= '0;
-      rd_valid_q    <= 1'b0;
-      rd_data_q     <= '0;
+      wr_commit       <= 1'b0;
+      commit_data_q   <= '0;
+      commit_is_instr <= 1'b0;
+      commit_word_idx <= '0;
+      commit_engine   <= '0;
+      rd_valid_q     <= 1'b0;
+      rd_data_q      <= '0;
+      host_engine    <= '0;
+      host_instr_idx <= '0;
     end else begin
       wr_commit <= 1'b0;
       if (we) begin
-        wr_commit     <= 1'b1;
-        commit_data_q <= wdata;
+`ifdef DBG_HOST
+        $display("   WE t=%0t addr=%h wdata=%h", $time, addr, wdata);
+`endif
+        wr_commit       <= 1'b1;
+        commit_data_q   <= wdata;
+        commit_is_instr <= (addr == HR_INSTR_D);
+        commit_word_idx <= host_instr_idx;
+        commit_engine   <= host_engine;
+
+        // The two chip-side registers live here, because they are not
+        // per-engine state: they say WHICH engine the window is
+        // showing and WHICH instruction word the loader is aiming at.
+        if (addr == HR_ENGINE)
+          host_engine <= wdata[IDX_W-1:0];
+        else if (addr == HR_INSTR_A)
+          host_instr_idx <= wdata[PC_W-1:0];
       end
       if (rd_valid_q) rd_valid_q <= 1'b0;
-      if (!we && !rd_valid_q) begin
-        // A read is a cycle with no write. The data is latched on the
-        // following cycle, so the host sees it with rvalid.
+      if (we && (addr != HR_INSTR_D)) begin
+        // A read is a write to the window register. The value is
+        // latched on the following cycle, so the host sees it with
+        // rvalid.
         rd_data_q  <= rdata_mux;
         rd_valid_q <= 1'b1;
       end

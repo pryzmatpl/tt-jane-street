@@ -33,20 +33,50 @@ THE HOST BUS
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge, Timer
 
 # The engine's register map, relative to an engine's base.
-OFF_PC = 0x00
-OFF_OSR = 0x04
-OFF_ISR = 0x08
-OFF_MAP = 0x10
-OFF_EN = 0x14
-OFF_IRQ = 0x18
-OFF_OUT = 0x1C
-INSTR = 0x20
+# The host's WINDOW registers.
+#
+# The host address selects a window register, not a flat
+# address. The chip holds the engine index and the instruction
+# index in registers of its own, so the narrow host bus -- three
+# address bits on ui[3:1], plus a fourth on ui[4] -- can still
+# reach the whole register map and the whole instruction
+# memory. See docs/ARCHITECTURE.md.
+W_PC = 0x0
+W_OSR = 0x1
+W_ISR = 0x2
+W_DELAY = 0x3
+W_PIN_MAP = 0x4
+W_ENABLE = 0x5
+W_IRQ_FLAG = 0x6
+W_PIN_OUT = 0x7
+W_ENGINE = 0x8
+W_INSTR_ADDR = 0x9
+W_INSTR_DATA = 0xA
 
 # The protocol pins, in the chip's numbering.
 PROTO_PIN = 0      # uio[0]
+
+
+def bit(signal, index):
+    """Read one bit of a signal, LSB-first.
+
+    cocotb's BinaryValue indexes MSB-first: `sig.value[0]` is the
+    LEFTMOST character of the binary string, which is bit 7 of an
+    8-bit signal. So `value[0]` does NOT mean bit 0 -- it means bit 7.
+
+    That mistake is silent and expensive. The protocol pin is
+    uio_out[0], and reading it as `value[0]` actually reads uio_out[7]
+    -- the host's read-data pin -- which the chip holds at zero
+    whenever no read is in flight. The pin then looks completely
+    dead, and the test blames the chip.
+
+    `value.integer` is the whole signal as a plain int, and shifting
+    it is unambiguous. Use that.
+    """
+    return (signal.value.integer >> index) & 1
 
 
 async def reset(dut):
@@ -61,26 +91,50 @@ async def reset(dut):
 async def host_write(dut, addr, data):
     """Write a 32-bit word through the host bus.
 
-    The four nibbles go out least significant first, then HOST_WE is
-    raised for one cycle.
+    A word is 32 bits and the data bus is 4 bits wide, so it
+    takes EIGHT nibble cycles, least significant nibble
+    first. Then HOST_WE is raised for one cycle.
+
+    The address is on ui[3:1] plus ui[4]: three bits and a
+    fourth. ui[4] is one of the sampled-only protocol pins,
+    which the chip only ever reads, so the host can drive it
+    while it loads a program.
+
+    HOST_DVALID is on ui[7], the other sampled-only pin. It is
+    high for exactly the eight cycles that carry the payload, which
+    is how the chip knows which cycles those are.
+
+    Each value is written and THEN a clock edge is awaited: the chip
+    samples what was written before that edge.
     """
-    dut.ui_in.value = 0
-    for i in range(4):
-        dut.uio_in.value = (data >> (i * 4)) & 0xF
+    addr_bits = ((addr & 0x7) << 1) | (0x10 if (addr & 0x8) else 0)
+
+    for i in range(8):
+        # The data bus is uio[7:4]: the payload nibble goes in the
+        # TOP four bits, and uio[3:0] are the protocol pins.
+        dut.uio_in.value = ((data >> (i * 4)) & 0xF) << 4
+        dut.ui_in.value = addr_bits | 0x80        # ui[7]: HOST_DVALID
+        await Timer(1, units="ns")
         await RisingEdge(dut.clk)
+
     dut.uio_in.value = 0
-    dut.ui_in.value = 0x01              # HOST_WE
+    dut.ui_in.value = addr_bits | 0x01           # HOST_WE
+    await Timer(1, units="ns")
     await RisingEdge(dut.clk)
     dut.ui_in.value = 0x00
     await RisingEdge(dut.clk)
 
+async def load_program(dut, words, engine=0):
+    """Load a program's words into an engine's instruction memory.
 
-async def load_program(dut, words, base=0):
-    """Load a program's words into an engine's instruction memory."""
+    The instruction memory is 64 words and does not fit in a
+    4-bit window, so it is reached through an index register:
+    write the index, then write the word.
+    """
+    await host_write(dut, W_ENGINE, engine)
     for i, w in enumerate(words):
-        await host_write(dut, base + INSTR + i, w)
-
-
+        await host_write(dut, W_INSTR_ADDR, i)
+        await host_write(dut, W_INSTR_DATA, w)
 @cocotb.test()
 async def test_reset_gives_a_known_state(dut):
     """The chip must come up in a known state.
@@ -94,13 +148,13 @@ async def test_reset_gives_a_known_state(dut):
     await reset(dut)
 
     # The host read-valid must be low -- nothing has been read.
-    assert dut.uo_out.value[1] == 0, "HOST_RVALID is high after reset"
+    assert bit(dut.uo_out, 1) == 0, "HOST_RVALID is high after reset"
 
     # The protocol pins must not be driven, because no engine is
     # enabled and no side-set has been set.
     for i in range(8):
-        assert dut.uio_in.value[i] == 1, \
-            f"uio[{i}] is driven after reset: {dut.uio_in.value[i]}"
+        assert bit(dut.uio_oe, i) == 0, \
+            f"uio[{i}] is driven after reset: uio_oe={dut.uio_oe.value}"
 
 
 @cocotb.test()
@@ -119,23 +173,41 @@ async def test_a_program_drives_the_protocol_pin(dut):
     # delay 7
     # jmp 0
     program = [
-        0x00000001, 0x00008000,   # nop+AUX, aux(mask=1, value=0)
-        0x00000300,                # nop, delay 3
-        0x00000001, 0x00008001,   # nop+AUX, aux(mask=1, value=1)
-        0x00000700,                # nop, delay 7
-        0x80000001, 0x00000000,   # jmp+AUX, aux(target=0)
+        # side TX0, 0   -- the side-set, mask pin 0, value 0
+        0x00000001,
+        0x00008000,
+        # delay 3
+        0x00000300,
+        0x00000001,
+        # side TX0, 1   -- the side-set, mask pin 0, value 1
+        0x00008001,
+        0x00000700,
+        # delay 7
+        0x80000001,
+        0x00000000,
     ]
 
     await load_program(dut, program)
-    await host_write(dut, OFF_EN, 1)
-    await host_write(dut, OFF_PC, 0)
+    await host_write(dut, W_ENABLE, 1)
+    await host_write(dut, W_PC, 0)
 
     # Watch the protocol pin and record its transitions.
     edges = []
-    last = int(dut.uio_in.value[PROTO_PIN])
+    last = bit(dut.uio_out, PROTO_PIN)
     for _ in range(200):
         await RisingEdge(dut.clk)
-        now = int(dut.uio_in.value[PROTO_PIN])
+        # Let the chip's outputs settle before reading them. cocotb
+        # resumes at the edge, before the design's outputs have been
+        # updated, so reading straight away would sample the PREVIOUS
+        # cycle -- and a pin that is only high for a few cycles would
+        # be missed entirely.
+        #
+        # ReadOnly() is the right way to do this: it waits for the
+        # simulator to reach the end of the current time step, so the
+        # read happens in the SAME cycle as the edge, without
+        # advancing the clock.
+        await ReadOnly()
+        now = bit(dut.uio_out, PROTO_PIN)
         if now != last:
             edges.append((len(edges), now))
             last = now
@@ -165,22 +237,32 @@ async def test_a_different_program_gives_a_different_waveform(dut):
     # The same shape as the first program, but the two delays are
     # swapped: low for 7 cycles, high for 3.
     program = [
-        0x00000001, 0x00008000,
+        # side TX0, 1
+        0x00000001,
+        0x00008001,
+        # delay 7
         0x00000700,
-        0x00000001, 0x00008001,
+        0x00000001,
+        # side TX0, 0
+        0x00008000,
         0x00000300,
-        0x80000001, 0x00000000,
+        # delay 3
+        0x80000001,
+        0x00000000,
     ]
 
     await load_program(dut, program)
-    await host_write(dut, OFF_EN, 1)
-    await host_write(dut, OFF_PC, 0)
+    await host_write(dut, W_ENABLE, 1)
+    await host_write(dut, W_PC, 0)
 
     edges = []
-    last = int(dut.uio_in.value[PROTO_PIN])
+    last = bit(dut.uio_out, PROTO_PIN)
     for _ in range(200):
         await RisingEdge(dut.clk)
-        now = int(dut.uio_in.value[PROTO_PIN])
+        # Let the chip's outputs settle before reading them -- see the
+        # note in the other observation loop.
+        await ReadOnly()
+        now = bit(dut.uio_out, PROTO_PIN)
         if now != last:
             edges.append(now)
             last = now
@@ -205,18 +287,25 @@ async def test_the_engine_does_not_run_before_it_is_enabled(dut):
     await reset(dut)
 
     program = [
-        0x00000001, 0x00008000,
+        # side TX0, 0
+        0x00000001,
+        0x00008000,
+        # delay 3
         0x00000300,
-        0x00000001, 0x00008001,
+        0x00000001,
+        # side TX0, 1
+        0x00008001,
         0x00000700,
-        0x80000001, 0x00000000,
+        # delay 7
+        0x80000001,
+        0x00000000,
     ]
     await load_program(dut, program)
 
     # Not enabled yet.
     await ClockCycles(dut.clk, 40)
     for i in range(8):
-        assert dut.uio_in.value[i] == 1, \
+        assert bit(dut.uio_oe, i) == 0, \
             f"uio[{i}] moved before the engine was enabled"
 
 
@@ -230,22 +319,29 @@ async def test_disabling_the_engine_stops_the_pins(dut):
     await reset(dut)
 
     program = [
-        0x00000001, 0x00008000,
+        # side TX0, 0
+        0x00000001,
+        0x00008000,
+        # delay 3
         0x00000300,
-        0x00000001, 0x00008001,
+        0x00000001,
+        # side TX0, 1
+        0x00008001,
         0x00000700,
-        0x80000001, 0x00000000,
+        # delay 7
+        0x80000001,
+        0x00000000,
     ]
     await load_program(dut, program)
-    await host_write(dut, OFF_EN, 1)
-    await host_write(dut, OFF_PC, 0)
+    await host_write(dut, W_ENABLE, 1)
+    await host_write(dut, W_PC, 0)
     await ClockCycles(dut.clk, 20)
 
-    await host_write(dut, OFF_EN, 0)
+    await host_write(dut, W_ENABLE, 0)
     await ClockCycles(dut.clk, 40)
 
     # After the engine is disabled its side-set is released, so the
     # pins float.
     for i in range(8):
-        assert dut.uio_in.value[i] == 1, \
+        assert bit(dut.uio_oe, i) == 0, \
             f"uio[{i}] is still driven after the engine was disabled"

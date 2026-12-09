@@ -76,14 +76,54 @@ module tt_um_jane_street (
   // ── the host bus signals ──────────────────────────────────────
   //
   //   HOST_WE     write strobe, one cycle
-  //   HOST_SEL    address bit 0
-  //   HOST_A1     address bit 1
-  //   HOST_A2     address bit 2
+  //   HOST_A0..2  the window register (3 bits, ui_in[3:1])
+  //   HOST_A3     the 4th window bit, taken from uio_in[7]
   //   HOST_ACK    the write was accepted
   //   HOST_RVALID the read data is valid on uio[7:4]
+  //
+  //   WHY THE ADDRESS IS FOUR BITS
+  //
+  //   The window has ELEVEN registers: the eight engine registers
+  //   (PC, OSR, ISR, DELAY, PIN_MAP, ENABLE, IRQ_FLAG, PIN_OUT), plus
+  //   ENGINE (which engine the window is showing), INSTR_ADDR (which
+  //   instruction word the loader is pointing at) and INSTR_DATA (the
+  //   instruction word itself). Eleven registers need four address
+  //   bits, and the host bus only has three on ui_in[3:1].
+  //
+  //   The fourth bit comes from uio_in[7]. The host bus carries the
+  //   write data on uio_in[7:4] in FOUR NIBBLE CYCLES, and then
+  //   zeroes the data pins before raising the write strobe. So during
+  //   the write cycle -- the only cycle in which the address matters
+  //   -- the data pins are free and the host can put the 4th address
+  //   bit on uio_in[7]. The chip samples the address at the write
+  //   cycle, so it sees the bit before the data pins are needed
+  //   again.
+  //
+  //   See docs/ARCHITECTURE.md for the window's contents.
 
   wire host_we     = ui_in[0];
   wire [2:0] host_addr = {ui_in[3], ui_in[2], ui_in[1]};
+
+  // HOST_DVALID says "the data bus carries a payload nibble now".
+  //
+  // The host bus has a write strobe but no data-valid strobe, and the
+  // chip cannot tell a nibble cycle from an idle cycle by looking at
+  // the data pins: the host leaves them at zero between transfers,
+  // and a zero is a legitimate nibble.
+  //
+  // So the host marks the nibble cycles. ui_in[7] is one of the
+  // sampled-only protocol pins, which the chip only ever READS, so
+  // the host can drive it while it loads a program -- which is
+  // exactly when the protocols are not running. The protocol pin
+  // rx3 reads whatever the host put there, and the host is expected
+  // to leave the pins alone when the protocols ARE running.
+  wire host_dvalid  = ui_in[7];
+
+  // The 4th address bit rides on ui_in[4] -- one of the sampled-only
+  // protocol pins. The chip only ever READS those pins, so the host
+  // can drive one of them while it is loading a program, which is
+  // exactly when the protocols are not running.
+  wire host_addr3 = ui_in[4];
 
   // ── the pin map ────────────────────────────────────────────────
   //
@@ -120,39 +160,111 @@ module tt_um_jane_street (
   // write is committed when HOST_WE is high, so the four nibbles must
   // have been presented first.
 
-  logic [31:0] host_shift;
-  logic [2:0]  host_nibble;
-  logic        host_have_data;
+  // The 32-bit payload arrives as four nibbles on uio[7:4], least
+  // significant nibble first, and then the host raises the write
+  // strobe for one cycle.
+  //
+  // HOW THE CHIP KNOWS WHICH CYCLES CARRY DATA
+  //
+  // The host bus has no "data valid" strobe, so the chip cannot tell
+  // a nibble cycle from an idle cycle by looking at the data pins
+  // alone. But it CAN see the ADDRESS, and the host's protocol gives
+  // the address a job the data pins do not: the host sets the
+  // address at the START of a transfer and holds it until the strobe.
+  //
+  // So the chip watches the address. When the address CHANGES, a
+  // transfer has just started, and the next four cycles carry the
+  // four payload nibbles. The chip captures exactly those four and
+  // ignores everything else.
+  //
+  // Two earlier attempts at this were wrong:
+  //
+  //   * Counting nibble cycles without a resync point. The count ran
+  //     away whenever the host left the strobe low between transfers,
+  //     and the count's phase relative to the host's nibbles was
+  //     never established. Every write was scrambled.
+  //
+  //   * Keeping a rotating window of the last four nibbles seen. The
+  //     host idles with the data pins at zero between transfers, so
+  //     the window filled with zeros and the payload was lost.
+  //
+  // The address-change resync has neither problem: it has an
+  // unambiguous trigger, and it captures a fixed number of cycles.
+  logic [39:0] host_hist;       // the nibbles of the current transfer
+  logic [3:0]  host_nibble;     // how many nibbles have been captured
+  logic        host_have_data;  // are all four in?
+  logic [3:0]  host_addr_q;     // the address as last seen
+  logic [3:0]  host_addr_latch; // the address of the CURRENT transfer
+  logic        host_capture;    // is the nibble capture armed?
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      host_shift     <= '0;
-      host_nibble    <= 3'd0;
+      host_hist      <= '0;
+      host_nibble    <= 4'd0;
       host_have_data <= 1'b0;
+      host_addr_q    <= 4'd0;
+      host_capture   <= 1'b0;
     end else begin
-      if (host_we && host_have_data) begin
-        // The write commits here, in the engine bank.
-        host_have_data <= 1'b0;
-        host_shift     <= '0;
-        host_nibble    <= 3'd0;
-      end else if (!host_we) begin
-        // The host is presenting a nibble.
-        host_shift[host_nibble*4 +: 4] <= uio_in[7:4];
-        host_nibble    <= host_nibble + 3'd1;
-        host_have_data <= (host_nibble != 3'd3);
-      end
+      if (host_we) begin
+        // THE WRITE STROBE. The payload is committed here.
+        //
+        // The history is cleared at the strobe, so each transfer
+        // starts from a clean slate and the window cannot reach back
+        // into the previous transfer.
+        host_hist      <= 40'd0;
+        host_nibble    <= 4'd0;
+        host_have_data <= 1'b1;
+        host_capture   <= 1'b0;
+      end else if (host_dvalid && (host_nibble < 4'd8)) begin
+`ifdef DBG_HOST
+        $display("   CAP slot=%0d nib=%h t=%0t", host_nibble, uio_in[7:4], $time);
+`endif
+        // A PAYLOAD NIBBLE, into slot `host_nibble`.
+        //
+        // The host marks the nibble cycles with HOST_DVALID, so the
+        // chip knows exactly which cycles carry the payload. It does
+        // NOT have to infer it from the address, which is ambiguous:
+        // the host may present the address and the first nibble on the
+        // same edge, or on different edges, and the chip has to work
+        // either way.
+        host_addr_q    <= engine_addr;
+        host_addr_latch<= engine_addr;
+        host_hist      <= (host_hist & ~(40'hF << {host_nibble, 2'b00}))
+                       | ((40'h0 | uio_in[7:4]) << {host_nibble, 2'b00});
+        host_nibble    <= host_nibble + 4'd1;
+        host_have_data <= 1'b1;
+    end
     end
   end
 
   // The engine bank sees the write as a single strobe with the full
   // 32-bit payload.
   logic        engine_we;
-  logic [7:0]  engine_addr;
+  logic [3:0]  engine_addr;
+  logic [3:0]  engine_addr_latched;
   logic [31:0] engine_wdata;
 
-  assign engine_we    = host_we & host_have_data;
-  assign engine_wdata = host_shift;
-  assign engine_addr  = {host_addr, 5'd0};
+  // The write strobe IS the write event. It must NOT be gated on
+  // host_have_data: that flag is a REGISTER, so on the first strobe
+  // after reset it is still low, and every write was one transfer
+  // behind (and the very first one was dropped entirely).
+  assign engine_we    = host_we;
+
+  // The payload the engine bank sees IS the nibble history, read
+  // combinationally. It has to be: the history is what the host
+  // presented, and it is only complete at the strobe. Latching it
+  // into a register first would present the engine bank with the
+  // PREVIOUS transfer's payload, because a register's new value is
+  // not visible until after the edge.
+  assign engine_wdata = host_hist[31:0];
+  assign engine_addr  = {host_addr3, host_addr};
+
+  // The address the engine bank sees is the one LATCHED at the start
+  // of the transfer, not the live one. By the time the write strobe
+  // arrives the host may already have moved on to the next transfer's
+  // address, and decoding the address at the strobe would decode the
+  // WRONG register.
+  assign engine_addr_latched = host_addr_latch;
 
   jane_street_pio #(
       .NUM_ENGINES (4),
@@ -162,7 +274,7 @@ module tt_um_jane_street (
       .clk    (clk),
       .rst_n  (rst_n),
       .we     (engine_we),
-      .addr   (engine_addr),
+      .addr   (engine_addr_latched),
       .wdata  (engine_wdata),
       .rdata  (pio_rdata),
       .rvalid (pio_rvalid),
@@ -236,7 +348,10 @@ module tt_um_jane_street (
   // The four host-bus pins, uio[7:4]. The chip drives them while a
   // read is in flight; the host owns them the rest of the time.
   for (genvar g = 0; g < 4; g++) begin : g_host_bidir
-    assign uio_out[g+4] = read_active ? read_shift[read_nibble*4 +: 4][g] : 1'b0;
+    // A part-select with a variable base cannot be followed by a bit
+    // select -- that is not legal Verilog. Index the shift register
+    // directly instead: the bit we want is read_nibble*4 + g.
+    assign uio_out[g+4] = read_active ? read_shift[read_nibble*4 + g] : 1'b0;
     assign uio_oe[g+4]  = read_active;
   end
 

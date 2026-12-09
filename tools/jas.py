@@ -125,6 +125,12 @@ OPCODES = {
 ONE_HOT_OPCODES = {k: v for k, v in OPCODES.items() if k != "nop"}
 
 # The opcode field's width in the instruction word.
+#
+# EIGHT bits, one-hot. That leaves room for seven opcodes plus NOP,
+# and the side-set does NOT need an eighth: a NOP with the AUX bit
+# set IS the side-set instruction. JMP is the only other instruction
+# that uses the auxiliary word, and JMP has its own opcode, so there
+# is no ambiguity.
 OPCODE_BITS = 8
 OPCODE_SHIFT = 24
 
@@ -402,6 +408,9 @@ def do_side(asm, rest):
         if value:
             value_bits |= 1 << p
 
+    # A NOP with the AUX bit set is the side-set instruction. JMP is
+    # the only other instruction that uses the auxiliary word, and it
+    # has its own opcode, so there is no ambiguity.
     asm.emit(encode("nop", aux=True))
     asm.emit(encode_aux(mask, value_bits))
 
