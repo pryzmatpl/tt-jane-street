@@ -1,1 +1,7 @@
 cocotb>=1.8
+
+# PyYAML is imported by tt-support-tools' tech.py, which
+# tools/check_config_merge.py reads to work out which routing layer the
+# flow will actually use. It is not a cocotb dependency, so it has to
+# be asked for separately.
+PyYAML>=6.0

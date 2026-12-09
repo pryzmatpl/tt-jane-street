@@ -36,6 +36,10 @@ ROOT = os.path.abspath(os.path.join(HERE, ".."))
 WANTED_LAYER = "TopMetal1"
 
 
+class MissingDependency(Exception):
+    """A tt-support-tools module could not be imported."""
+
+
 def load_tools(tools_dir):
     """Import tech.py and config_utils.py from a tt-support-tools tree."""
     if not os.path.isfile(os.path.join(tools_dir, "tech.py")):
@@ -49,8 +53,15 @@ def load_tools(tools_dir):
         sys.modules["klayout"] = kl
         sys.modules["klayout.db"] = kl.db
     import importlib
-    tech = importlib.import_module("tech")
-    config_utils = importlib.import_module("config_utils")
+    try:
+        tech = importlib.import_module("tech")
+        config_utils = importlib.import_module("config_utils")
+    except ImportError as exc:
+        # tt-support-tools' tech.py imports yaml, and its other modules
+        # import chevron, git and klayout. Those are the action's
+        # dependencies, not ours, and a guard should not be the thing
+        # that breaks the build.
+        raise MissingDependency(str(exc))
     return tech, config_utils
 
 
@@ -101,8 +112,13 @@ def main():
         print("      skipping the merge check; run it with --tools <path>")
         return 0
 
-    result = merge_with_tools(tools_dir)
-    merged, user_config = result
+    try:
+        merged, user_config = merge_with_tools(tools_dir)
+    except MissingDependency as exc:
+        print()
+        print(f"NOTE  cannot read the tt-support-tools tech table: {exc}")
+        print("      skipping the merge check (pip install PyYAML for it)")
+        return 0
 
     print()
     print(f"tt-support-tools user_config says:")
