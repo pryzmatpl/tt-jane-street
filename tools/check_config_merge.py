@@ -50,6 +50,12 @@ WANTED_LAYER = "Metal4"
 # LibreLane 3.1.0rc1 default -- gives 45470 cells and does not fit.
 WANTED_STRATEGY = "AREA 0"
 
+# The synthesis hierarchy mode. deferred_flatten synthesises and then
+# re-synthesises the flattened netlist, which gives a smaller netlist:
+# 28420 cells / 8110 flops, against 32406 / 8842 for plain flatten.
+# The die is 8x4 tiles, so the smaller netlist is the one that fits.
+WANTED_HIERARCHY_MODE = "deferred_flatten"
+
 
 class MissingDependency(Exception):
     """A tt-support-tools module could not be imported."""
@@ -217,6 +223,35 @@ def main():
         else:
             print("PASS  SYNTH_STRATEGY survives the merge, and is "
                   f"{WANTED_STRATEGY!r}")
+
+    # SYNTH_HIERARCHY_MODE decides whether the netlist gets a second
+    # mapping pass. plain flatten gives 32406 cells; deferred_flatten
+    # gives 28420. On an 8x4-tile die that difference is the difference
+    # between routing and not.
+    want_mode = ours.get("SYNTH_HIERARCHY_MODE")
+    got_mode = merged.get("SYNTH_HIERARCHY_MODE")
+    if want_mode is not None:
+        print()
+        print(f"SYNTH_HIERARCHY_MODE:")
+        print(f"  src/config.json asks for = {want_mode!r}")
+        print(f"  the flow will use         = {got_mode!r}")
+        if got_mode != want_mode:
+            print(f"FAIL  SYNTH_HIERARCHY_MODE is {got_mode!r}, the flow "
+                  f"needs {want_mode!r}")
+            print("      The netlist will be ~4000 cells bigger and will "
+                  "not fit the die.")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        elif got_mode != WANTED_HIERARCHY_MODE:
+            print(f"FAIL  SYNTH_HIERARCHY_MODE is {got_mode!r}, the flow "
+                  f"needs {WANTED_HIERARCHY_MODE!r}")
+            print("      plain flatten leaves the netlist too big for "
+                  "the die.")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        else:
+            print("PASS  SYNTH_HIERARCHY_MODE survives the merge, and is "
+                  f"{WANTED_HIERARCHY_MODE!r}")
 
     return 1 if failed else 0
 

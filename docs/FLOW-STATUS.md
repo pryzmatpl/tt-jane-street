@@ -257,6 +257,97 @@ It survives the merge (tt-support-tools does not set it), and
 `AREA 0` -- so a LibreLane upgrade that changes the default is caught
 in seconds instead of at detailed routing an hour later.
 
+## The second netlist difference: SYNTH_HIERARCHY_MODE
+
+`AREA 0` alone was not enough. With it, the CI run came down to 32,406
+cells -- 14% more than the 28,420 that close -- and still failed, on
+**one** net this time:
+
+```
+[ERROR] [DRT-0218] Guide is not connected to design
+        for net net1611
+```
+
+The remaining difference is `SYNTH_HIERARCHY_MODE`:
+
+| | local (closes) | CI |
+|---|---|---|
+| `SYNTH_HIERARCHY_MODE` | **deferred_flatten** | **flatten** |
+| netlist cells | 28,420 | 32,406 |
+| `dfrbpq` (flops) | 8,110 | 8,842 |
+| placement utilisation | 54.583% | 64.774% |
+| total routing usage | **55.24%** | 86.45% |
+| congested units | **0** | 12,232 |
+| Metal3 usage | **70.74%** | 97.34% |
+| DRT-0218 | 0 | 1 net |
+
+`deferred_flatten` maps the design, then **maps the flattened result
+again** -- a second pass:
+
+```python
+# librelane/scripts/pyosys/synthesize.py
+if config["SYNTH_HIERARCHY_MODE"] == "deferred_flatten":
+    shutil.copy(output, f"{output}.hierarchy.nl.v")
+    d_flat.run_pass("read_verilog", "-sv", output)
+    d_flat.run_pass("synth", "-top", ..., "-flatten")
+    run_strategy(d_flat)
+```
+
+The artefact proves the two passes happened:
+
+```
+local:  tt_um_jane_street.nl.v                  5,693,000 bytes   28,420 cells
+        tt_um_jane_street.nl.v.hierarchy.nl.v    4,746,005 bytes   29,872 cells
+CI:     tt_um_jane_street.nl.v                  5,386,071 bytes   32,406 cells
+        (no .hierarchy.nl.v -- single pass)
+```
+
+Measured locally on the same RTL:
+
+```
+pass 1 (hierarchy kept):        45,055 cells
+pass 2 (flatten + re-map):       42,281 cells
+```
+
+The second pass is worth ~2,800 cells.
+
+**This is now set in `src/config.json`:**
+
+```
+SYNTH_HIERARCHY_MODE = deferred_flatten
+```
+
+and `tools/check_config_merge.py` fails if it is anything else.
+
+### The remaining net
+
+With `AREA 0` the failure is down to a single net, and the congestion
+report says where the pressure is:
+
+```
+Metal2   212597  195410   91.92%      2 /  5 /   771
+Metal3   261030  254092   97.34%     10 /  2 / 10657
+Metal4   210102  141608   67.40%      3 /  3 /   804
+Total    683729  591110   86.45%     15 / 10 / 12232
+```
+
+Metal3 is nearly full. The clock net is the other signal: CTS has
+**8,842 sinks** clustered into 1,106, on a net with 0 static layers, so
+the whole clock tree is routed on the bottom layers.
+
+OpenROAD itself flags the clustering as improvable:
+
+```
+[INFO CTS-0205] Better solution may be possible if either
+      -sink_clustering_size, -sink_clustering_max_diameter, or both
+      options are omitted to enable automatic clustering
+```
+
+`CTS_SINK_CLUSTERING_SIZE` and `CTS_SINK_CLUSTERING_MAX_DIAMETER` are
+both `Optional` with no default in LibreLane, so omitting them is what
+enables the automatic mode. That is a candidate if the
+`deferred_flatten` run still does not close.
+
 ### The timing cost
 
 `AREA 0` trades timing for area. The local run that closed with it
