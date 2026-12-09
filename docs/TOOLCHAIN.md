@@ -110,9 +110,10 @@ RT_MAX_LAYER = TopMetal1
 PL_TARGET_DENSITY_PCT = 65
 ```
 
-### One of them is silently overwritten in CI
+### RT_MAX_LAYER is not ours to set on this PDK
 
-`PL_TARGET_DENSITY_PCT` reaches the flow. **`RT_MAX_LAYER` does not.**
+`PL_TARGET_DENSITY_PCT` reaches the flow. **`RT_MAX_LAYER` does not,
+and on `ihp-sg13cmos5l` it must not.**
 
 The Tiny Tapeout GDS action does not use `src/config.json` directly. It
 builds `src/user_config.json` from the `tt-support-tools` tech table and
@@ -127,72 +128,84 @@ write_config(override_config(config, user_config), "src/config_merged")
 # tt-support-tools/config_utils.py
 def override_config(config, overrides):
     ...
-    config.update(overrides)      # <- the user's config loses
+    config.update(overrides)      # <- the design's config loses
     return config
 ```
 
-`librelane_user_config()` sets `RT_MAX_LAYER` from
-`tech.py`, and for `ihp-sg13cmos5l` that value was `"Metal4"`. So the
-`"TopMetal1"` in `src/config.json` was replaced with `"Metal4"` on every
-CI run, without a warning.
+`librelane_user_config()` always sets `RT_MAX_LAYER` from `tech.py`.
+For `ihp-sg13cmos5l` that value is `"Metal4"`, and **that is
+deliberate.**
 
-The CI log shows the consequence exactly:
+## TopMetal1 is the chip-level power grid
 
-```
-[INFO GRT-0021] Max routing layer: Metal4
-[INFO DRT-0033] TopMetal1 shape region query size = 0
-```
+`sg13cmos5l` has five metal layers, but a project only gets four of
+them. TopMetal1 is reserved for the chip-level power grid that runs
+over all the tiles, so:
 
-`TopMetal1` was never touched, and detailed routing failed for thousands of
-nets with `[DRT-0218] Guide is not connected to design`.
+* the design must route on Metal1-Metal4 only, and
+* the precheck rejects TopMetal1 shapes.
 
-Note that `PL_TARGET_DENSITY_PCT` was *not* overwritten — it is not a key
-`tt-support-tools` sets. That is how the two failures are told apart: one
-setting takes effect and one does not, and only the second is a bug.
+From `tt-support-tools/precheck/tech_data.py`:
 
-### The fix, and how to undo it
-
-The upstream fix is one line in `tt-support-tools/tech.py`:
-
-```diff
- class IHPCmos5lTech(IHPG2Tech):
--    project_top_metal_layer = "Metal4"
-+    project_top_metal_layer = "TopMetal1"
+```python
+# Same as sg13g2, minus layers that don't exist in sg13cmos5l
+# (nBuLay, MIM, Metal5, TopMetal2, ...) and minus TopMetal1, which
+# is reserved for the chip-level power grid.
+valid_layers_ihp_sg13cmos5l = [
+    ...
+    "Metal4.pin", ...
+    "TopMetal1.nofill", ...      # no TopMetal1.drawing / .pin / .label
+]
 ```
 
-which is what the PDK's own deck already says
-(`libs.tech/librelane/config.tcl` sets `RT_MAX_LAYER` to `TopMetal1`) and
-what `IHPG2Tech` immediately above it already says.
+and from the same file, the layer that carries the power grid:
 
-That fix is upstream PR
-[TinyTapeout/tt-support-tools#200](https://github.com/TinyTapeout/tt-support-tools/pull/200).
-Until it is merged, `.github/workflows/gds.yaml` pins `tools-repo` and
-`tools-ref` to a fork that carries the one-line change:
-
-```yaml
-tools-repo: piotroxp/tt-support-tools
-tools-ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
+```python
+power_pins_layer = {
+    "sky130A": "met4",
+    "ihp-sg13g2": "TopMetal1",
+    "ihp-sg13cmos5l": "Metal4",
+    "gf180mcuD": "Metal4",
+}
 ```
 
-**To drop the override once the PR merges:**
+So `tech.py`'s `project_top_metal_layer = "Metal4"` for this PDK is the
+**override that stops a design opting into TopMetal1**. It is not a
+default to be corrected.
 
-```yaml
-# delete these two lines from both the gds and the precheck job
-tools-repo: piotroxp/tt-support-tools
-tools-ref: 802feb1b900b38c21a3cf57eb4fc0c24801b1c6d
+### Why this is worth writing down
+
+A local OpenROAD run with `-top_routing_layer TopMetal1` **does**
+converge. It produced a GDS with the routing DRC count going
+
+```
+40504 -> 20146 -> 18715 -> 2637 -> 828 -> 378 -> 187 -> 73 -> 33 -> 28 -> 5 -> 1 -> 0
 ```
 
-`tools/check_config_merge.py` is the guard against this coming back. It
-reproduces `tt-support-tools`' merge and fails if `RT_MAX_LAYER` does not
-survive it:
+which is the most convincing possible evidence that routing on five
+layers is the fix. It is not. The artefact fails the precheck, because
+TopMetal1 shapes are rejected.
 
-```console
-$ python3 tools/check_config_merge.py
-```
+`docs/FLOW-STATUS.md` records that a local run routed on TopMetal1 and
+converged to zero. That run is real, and the numbers are real, and the
+artefact is **not submittable**. The metal5 numbers in that document
+belong to a run that used a layer the design is not allowed to use.
 
-`tools/check_tools_ref.py` additionally checks that the commit pinned in
-the workflow still sets `RT_MAX_LAYER` to `TopMetal1`, so a moved or
-rewritten fork cannot quietly change the routing layer out from under us.
+### The guards
+
+`tools/check_tools_ref.py` reads `tech.py` from the
+`tt-support-tools` the GDS workflow actually uses and fails if the
+routing layer is anything other than `Metal4`.
+
+`tools/check_config_merge.py` reproduces the merge with the real
+`tt-support-tools` code and fails if `RT_MAX_LAYER` does not come out
+as `Metal4`, and if `SYNTH_STRATEGY` is not `AREA 0`.
+
+Both are checked against the failure as well as the success. A guard
+that cannot fail is not a guard.
+
+Both run in `make test`, so the test workflow catches a regression
+before the GDS build does.
 
 ## 4. Other image-level fixes that were needed
 

@@ -32,8 +32,18 @@ import types
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
 
-# The value src/config.json asks for.
-WANTED_LAYER = "TopMetal1"
+# The routing layer the flow must use.
+#
+# NOT TopMetal1. On ihp-sg13cmos5l, TopMetal1 is reserved for the
+# chip-level power grid that runs over all the tiles, so a project must
+# route on Metal1-Metal4 only and the precheck rejects TopMetal1
+# shapes (tt-support-tools precheck/tech_data.py,
+# valid_layers_ihp_sg13cmos5l). tt-support-tools sets Metal4 for this
+# PDK on purpose, as the override that stops a design opting in.
+#
+# A local run on TopMetal1 does converge, which is what makes this
+# tempting. The artefact is not submittable.
+WANTED_LAYER = "Metal4"
 
 # The synthesis strategy the flow must use. AREA 0 gives the small
 # netlist (28420 cells) that fits the 8x4-tile die. DELAY 4 -- the
@@ -139,11 +149,36 @@ def main():
     if merged.get("RT_MAX_LAYER") != WANTED_LAYER:
         print(f"FAIL  RT_MAX_LAYER is {merged.get('RT_MAX_LAYER')!r}, "
               f"the flow needs {WANTED_LAYER!r}")
-        print("      The routing layer is being clobbered by tt-support-tools.")
+        print("      On ihp-sg13cmos5l TopMetal1 is reserved for the "
+              "chip-level power grid and the precheck rejects it.")
         print("      See docs/TOOLCHAIN.md section 3.")
         failed = True
     else:
-        print("PASS  RT_MAX_LAYER survives the merge")
+        print(f"PASS  RT_MAX_LAYER is {WANTED_LAYER!r}")
+
+    # Setting RT_MAX_LAYER in src/config.json does not work -- the
+    # action's user_config wins -- so it is silently ignored. That is
+    # worth saying out loud: someone who sets it to TopMetal1 gets a
+    # build on Metal4 and no warning, and if tt-support-tools ever
+    # stopped overriding it, they would get an artefact the precheck
+    # rejects.
+    if ours.get("RT_MAX_LAYER") is not None:
+        print()
+        print(f"RT_MAX_LAYER is set in src/config.json = "
+              f"{ours.get('RT_MAX_LAYER')!r}")
+        print("      but the flow uses "
+              f"{merged.get('RT_MAX_LAYER')!r} -- the action's "
+              "user_config wins.")
+        if ours.get("RT_MAX_LAYER") != WANTED_LAYER:
+            print(f"FAIL  src/config.json asks for "
+                  f"{ours.get('RT_MAX_LAYER')!r}, which is not available "
+                  f"to a design on this PDK.")
+            print("      It is currently ignored, but it must not be "
+                  "relied on to be.")
+            failed = True
+        else:
+            print("      That matches the available layer, so it is "
+                  "harmless, but it is better not to set it at all.")
 
     # SYNTH_STRATEGY decides how big the netlist is. LibreLane 3.1.0rc1
     # defaults to DELAY 4, which is a timing-driven mapping: it inserts

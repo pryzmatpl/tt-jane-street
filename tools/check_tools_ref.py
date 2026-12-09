@@ -1,17 +1,25 @@
-"""Check that the tt-support-tools commit pinned in the workflow still
-routes this design on TopMetal1.
+"""Check the routing layer tt-support-tools will use for this PDK.
 
-The workflow pins tt-support-tools to a commit, because the upstream
-default for ihp-sg13cmos5l is Metal4 and that value overwrites the
-design's own src/config.json. See docs/TOOLCHAIN.md section 3.
+On ihp-sg13cmos5l, TopMetal1 is reserved for the chip-level power grid
+that runs over all the tiles. A project must route on Metal1-Metal4
+only, and the precheck rejects TopMetal1 shapes:
 
-A pinned commit is only a guard if it still says what it is supposed to
-say. If the fork's branch is force-pushed, or the commit is garbage
-collected, or someone edits tech.py, the pinned SHA could quietly stop
-meaning TopMetal1 -- and the CI would fail at detailed routing again,
-with an error that says nothing about the cause.
+    # tt-support-tools precheck/tech_data.py
+    # and minus TopMetal1, which is reserved for the chip-level power grid.
+    valid_layers_ihp_sg13cmos5l = [... "Metal4.pin" ... "TopMetal1.nofill" ...]
 
-So this fetches the pinned commit and reads tech.py out of it.
+tt-support-tools therefore sets project_top_metal_layer = "Metal4" for
+this PDK. That is deliberate: it is the override that stops a design
+opting into TopMetal1.
+
+The mistake this guards against is a real one. A local OpenROAD run
+with -top_routing_layer TopMetal1 DOES converge -- it produced a GDS
+with 40504 -> 0 routing violations -- so it looks like the fix. It is
+not: the artefact fails the precheck, and the five routing layers are
+not available to the design.
+
+So this reads tech.py from upstream tt-support-tools and fails if the
+routing layer is anything other than Metal4.
 
 Usage:
     python3 tools/check_tools_ref.py [--offline]
@@ -26,42 +34,38 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "gds.yaml")
 
-WANTED_LAYER = "TopMetal1"
+# TopMetal1 is the chip-level power grid on this PDK. Not available.
+WANTED_LAYER = "Metal4"
 
 
-def pinned_ref():
-    """The tools-repo and tools-ref the workflow pins."""
+def upstream_tools_ref():
+    """The tt-support-tools repo/ref the GDS workflow uses."""
     with open(WORKFLOW) as fh:
         text = fh.read()
     repo = re.search(r"tools-repo:\s*(\S+)", text)
     ref = re.search(r"tools-ref:\s*(\S+)", text)
-    if not repo or not ref:
-        return None, None
-    return repo.group(1), ref.group(1)
+    if repo:
+        return repo.group(1), (ref.group(1) if ref else None)
+    # Not pinned: the action's default.
+    return "TinyTapeout/tt-support-tools", None
 
 
 def tech_py_at(repo, ref):
-    """The tech.py content at that commit, without a full clone."""
+    """The tech.py content at that ref, without a full clone."""
+    tmp = tempfile.mkdtemp()
     url = f"https://github.com/{repo}.git"
-    out = subprocess.run(
-        ["git", "show", f"{ref}:tech.py"],
-        cwd=tempfile.mkdtemp(),
-        env={**os.environ,
-             "GIT_TERMINAL_PROMPT": "0",
-             "GIT_CONFIG_GLOBAL": "/dev/null"},
-        capture_output=True,
-    )
-    # git show needs the object; fetch it first if missing.
-    if out.returncode != 0:
-        tmp = tempfile.mkdtemp()
-        subprocess.run(["git", "init", "-q", tmp], check=False,
-                       capture_output=True)
-        subprocess.run(["git", "-C", tmp, "remote", "add", "origin", url],
-                       check=False, capture_output=True)
-        subprocess.run(["git", "-C", tmp, "fetch", "-q", "--depth", "1",
-                        "origin", ref], check=False, capture_output=True)
-        out = subprocess.run(["git", "-C", tmp, "show", f"{ref}:tech.py"],
-                             capture_output=True)
+
+    def git(*args, **kw):
+        return subprocess.run(["git", "-C", tmp, *args],
+                              capture_output=True, **kw)
+
+    git("init", "-q")
+    git("remote", "add", "origin", url)
+    if ref:
+        git("fetch", "-q", "--depth", "1", "origin", ref)
+    else:
+        git("fetch", "-q", "--depth", "1", "origin", "HEAD")
+    out = git("show", "FETCH_HEAD:tech.py")
     if out.returncode != 0:
         return None
     return out.stdout.decode("utf-8", "ignore")
@@ -70,18 +74,13 @@ def tech_py_at(repo, ref):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline", action="store_true",
-                    help="only check the workflow pins something at all")
+                    help="only report what the workflow pins")
     args = ap.parse_args()
 
-    repo, ref = pinned_ref()
-    if not repo:
-        print("PASS  the workflow does not pin tt-support-tools")
-        print("      (so RT_MAX_LAYER comes from src/config.json as-is)")
-        return 0
-
-    print(f"the workflow pins:")
-    print(f"  tools-repo = {repo}")
-    print(f"  tools-ref  = {ref}")
+    repo, ref = upstream_tools_ref()
+    print(f"the GDS workflow uses tt-support-tools:")
+    print(f"  repo = {repo}")
+    print(f"  ref  = {ref or '(default HEAD)'}")
 
     if args.offline:
         return 0
@@ -89,11 +88,9 @@ def main():
     text = tech_py_at(repo, ref)
     if text is None:
         print()
-        print(f"FAIL  could not read tech.py at {ref} in {repo}")
-        print("      The pinned commit is gone or unreadable.")
+        print("FAIL  could not read tech.py from tt-support-tools")
         return 1
 
-    # Find the sg13cmos5l class and its project_top_metal_layer.
     m = re.search(r"class\s+IHPCmos5lTech.*?project_top_metal_layer\s*=\s*\"([^\"]+)\"",
                   text, re.S)
     if not m:
@@ -107,13 +104,15 @@ def main():
 
     if layer != WANTED_LAYER:
         print()
-        print(f"FAIL  the pinned commit says {layer!r}, the flow needs "
+        print(f"FAIL  the routing layer is {layer!r}, it must be "
               f"{WANTED_LAYER!r}")
-        print("      detailed routing will fail on this design.")
+        print("      On ihp-sg13cmos5l TopMetal1 is reserved for the "
+              "chip-level power grid and the precheck rejects it.")
         return 1
 
     print()
-    print(f"PASS  the pinned commit routes on {WANTED_LAYER}")
+    print(f"PASS  the design routes on {WANTED_LAYER}, and TopMetal1 is "
+          "left to the power grid")
     return 0
 
 

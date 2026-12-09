@@ -99,7 +99,6 @@ fill.
 | Metal2 | 931,116 µm |
 | Metal3 | 1,368,705 µm |
 | Metal4 | 592,802 µm |
-| TopMetal1 | 41,636 µm |
 | **total** | **2,934,269 µm** |
 
 Metal1 is unused by routing by design — this library's Metal1 is a thin
@@ -121,22 +120,25 @@ Sequential logic dominates — the expected shape for a chip whose entire
 function is instruction-memory state machines. See `AREA-BUDGET.md` for the
 cell-level analysis.
 
-## The two flow settings that made routing close
+## The flow settings that made routing close
 
-Both are in `src/config.json`.
+In `src/config.json`:
 
 ```
-RT_MAX_LAYER = TopMetal1
+SYNTH_STRATEGY = AREA 0
 PL_TARGET_DENSITY_PCT = 65
 ```
 
-* **`RT_MAX_LAYER = TopMetal1`** — the router was previously stopping at
-  Metal4. With only four routing layers, a die this dense (50k instances over
-  1.2 mm²) cannot be routed without violations: the global router reported
-  40,504 DRC violations on the first detailed-route pass. Enabling TopMetal1
-  adds the fifth layer and the router converges to **zero**.
-* **`PL_TARGET_DENSITY_PCT = 65`** — at the default 60 the placer packed the
-  cells too tightly for the router to find a legal detailed route.
+* **`SYNTH_STRATEGY = AREA 0`** — not the `DELAY 4` that LibreLane
+  3.1.0rc1 uses by default. `DELAY 4` is a timing-driven mapping: it
+  inserts about 13,000 extra buffers, and the netlist goes from 28,420
+  cells to 45,470. On an 8x4-tile die that much extra area does not
+  fit — placement utilisation goes from 54.6% to 74.1%, the global
+  router ends up 26% over-subscribed with 346,471 congested units, and
+  detailed routing fails with `DRT-0218` on 10 nets. `AREA 0` gives
+  the small netlist, which fits and closes.
+* **`PL_TARGET_DENSITY_PCT = 65`** — at the default 60 the placer packs
+  the cells too tightly for the router to find a legal detailed route.
 
 With both set, detailed routing converges monotonically:
 
@@ -147,11 +149,28 @@ pass 2: 12106 → 4353 → 3730 → 1011 → 520 → 377 → 216 → 186 → 146
 pass 3: 704 → 144 → 68 → 67 → 65 → 52 → 48 → 48 → 48 → 44 → 44 → 11 → 11 → 0
 ```
 
-### The published artefact was NOT built with these two settings
+### RT_MAX_LAYER is Metal4, and that is not a bug
 
-This needs saying plainly, because the routing-by-layer table above
-lists 41,636 µm of TopMetal1 routing and the released DEF does not
-contain it.
+Earlier revisions of this document claimed the fix was
+`RT_MAX_LAYER = TopMetal1`, and that the router needed the fifth layer.
+**That is wrong, and the artefact built on TopMetal1 is not
+submittable.**
+
+On `ihp-sg13cmos5l`, TopMetal1 is reserved for the chip-level power
+grid that runs over all the tiles. A project must route on Metal1 to
+Metal4 only, and the precheck rejects TopMetal1 shapes
+(`tt-support-tools/precheck/tech_data.py`, `valid_layers_ihp_sg13cmos5l`).
+`tt-support-tools` sets `project_top_metal_layer = "Metal4"` for this
+PDK on purpose: it is the override that stops a design opting in.
+
+The routing above converges on TopMetal1 because that is the layer the
+local run was given. The same netlist on Metal4 converges too — see
+`ol-run12` below, which reaches 55.24% routing usage with zero
+congested units. The fifth layer was never the constraint.
+
+See `docs/TOOLCHAIN.md` for the mechanism and the precheck rule.
+
+### The published artefact, and what it was actually built with
 
 Counting the released `def/tt_um_jane_street.def`:
 
@@ -164,88 +183,51 @@ Counting the released `def/tt_um_jane_street.def`:
 | TopMetal1 | 709 | **0** |
 
 **TopMetal1 carries no signal routing at all.** The 709 TopMetal1
-shapes are the power grid.
+shapes are the power grid. So the released artefact is a Metal4 build,
+and it is a legal one.
 
-The reason is found in the checkout the release run was driven from
-(`tt-run/proj/src/config.json`): it has `PL_TARGET_DENSITY_PCT: 60` --
-the default -- and **no `RT_MAX_LAYER` key at all**. So the run used
-the Metal4 cap and the default density, not the two settings above.
+The run was driven from `tt-run/proj/src/config.json`, which has
+`PL_TARGET_DENSITY_PCT: 60` and **no `RT_MAX_LAYER` key** -- so it used
+the Metal4 cap, and `tt-support-tools` supplied `Metal4` for it.
 
-So, precisely:
+What the release does and does not claim:
 
 * The **numbers** in the release (0 routing DRC, +5.042 ns setup, 0
   violations) are the numbers of that run, and they are real.
-* The **routing layer** in the release is Metal4, not TopMetal1. The
-  41,636 µm TopMetal1 figure in the table above belongs to a different
-  run -- the converging one described here -- and is not in the released
-  artefact.
+* The **routing layer** is Metal4, which is correct for this PDK.
 
-The fix is already in `src/config.json` in this repository, and
-`tools/check_config_merge.py` now fails if it stops reaching the flow.
-What has not happened yet is a release built with the settings
-actually applied. Until there is one, the honest statement is that the
-published GDS is a Metal4-routed build, and the TopMetal1 numbers in
-this document describe a configuration the artefact does not use.
-
-### CI now routes on TopMetal1, and still fails -- 10 nets short
-
-The CI build with the fix (run `48325773680`, commit `4b4bcc8`) reaches
-detailed routing **on TopMetal1**. The routing layer cap is now right:
-
-```
-[INFO GRT-0021] Max routing layer: TopMetal1
-[INFO DRT-0028]   Complete TopMetal1.
-```
-
-The global router's congestion report shows TopMetal1 doing real work:
-
-| layer | usage, Metal4 run | usage, TopMetal1 run |
-|---|---|---|
-| Metal2 | 132.17% | 132.97% |
-| Metal3 | **158.77%** | **147.99%** |
-| Metal4 | 101.61% | 103.95% |
-| TopMetal1 | *not present* | **70.55%** |
-| **total** | **132.93%** | **125.98%** |
-| routing capacity | 683,729 | 730,615 |
-
-Over-subscription falls from 132.93% to 125.98%. Metal3 is the
-over-subscribed layer and TopMetal1 absorbs its overflow.
-
-**It still fails**, at the same place:
-
-```
-[ERROR] [DRT-0218] Guide is not connected to design
-        for net _30574_ ... (10 nets)
-```
-
-| | Metal4 run | TopMetal1 run |
-|---|---|---|
-| DRT-0218 errors | 31 | 29 |
-| distinct nets | 11 | 10 |
-
-So the fix is real and it is not sufficient: 10 nets still have guides
-that do not reach the design.
+The document's earlier routing-by-layer table listed 41,636 µm of
+TopMetal1 routing. That figure came from a *different* run -- the one
+described above that converged on the fifth layer -- and it does not
+belong in a table describing the released artefact. It has been removed.
 
 ## The actual cause: SYNTH_STRATEGY, not the routing layer
 
 The 10 nets were never a routing-layer problem. The netlist is too big
 for the die.
 
-Comparing the CI run against the local run that closed at zero DRC
-(`ol-run14.log`, in the workspace root) -- **same RTL, same die, same
-density, same routing layer**:
+Comparing the CI run against the local runs that closed. All three
+use the **same RTL** (the `src/*.sv` md5s are identical), the same die,
+the same density 0.65:
 
-| | local (closes) | CI (fails) |
-|---|---|---|
-| `SYNTH_STRATEGY` | **AREA 0** | **DELAY 4** |
-| netlist cells | 28,420 | 45,470 |
-| `buf` cells | 983 | **13,768** |
-| `dfrbpq` (flops) | 8,110 | 8,842 |
-| chip area | 659,238 µm² | 849,800 µm² |
-| placement utilisation | **54.583%** | **74.088%** |
-| global-route usage | **55.46%** | 125.98% |
-| congested units | **0** | 346,471 |
-| routed nets | 28,439 | 45,489 |
+| | ol-run12 | ol-run14 | **CI** |
+|---|---|---|---|
+| routing layer | Metal4 | TopMetal1 | Metal4 |
+| `SYNTH_STRATEGY` | **AREA 0** | **AREA 0** | **DELAY 4** |
+| netlist cells | 28,420 | 28,420 | **45,470** |
+| `buf` cells | 983 | 983 | **13,768** |
+| `dfrbpq` (flops) | 8,110 | 8,110 | 8,842 |
+| chip area | 659,238 µm² | 659,238 µm² | **849,800 µm²** |
+| placement utilisation | 54.583% | 54.583% | **74.088%** |
+| global-route usage | **55.24%** | 55.46% | **125.98%** |
+| congested units | **0** | **0** | **346,471** |
+| routed nets | 28,439 | 28,439 | 45,489 |
+| outcome | closes | closes | **fails** |
+
+ol-run12 is the control that settles it: **Metal4, dense, `AREA 0`** --
+55.24% routing usage and zero congested units. The fifth layer is not
+what made ol-run14 close; the small netlist is. ol-run12 closes on
+Metal4.
 
 The flow packages differ:
 
