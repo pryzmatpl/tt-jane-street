@@ -187,6 +187,50 @@ actually applied. Until there is one, the honest statement is that the
 published GDS is a Metal4-routed build, and the TopMetal1 numbers in
 this document describe a configuration the artefact does not use.
 
+### CI now routes on TopMetal1, and still fails -- 10 nets short
+
+The CI build with the fix (run `48325773680`, commit `4b4bcc8`) reaches
+detailed routing **on TopMetal1**. The routing layer cap is now right:
+
+```
+[INFO GRT-0021] Max routing layer: TopMetal1
+[INFO DRT-0028]   Complete TopMetal1.
+```
+
+The global router's congestion report shows TopMetal1 doing real work:
+
+| layer | usage, Metal4 run | usage, TopMetal1 run |
+|---|---|---|
+| Metal2 | 132.17% | 132.97% |
+| Metal3 | **158.77%** | **147.99%** |
+| Metal4 | 101.61% | 103.95% |
+| TopMetal1 | *not present* | **70.55%** |
+| **total** | **132.93%** | **125.98%** |
+| routing capacity | 683,729 | 730,615 |
+
+Over-subscription falls from 132.93% to 125.98%. Metal3 is the
+over-subscribed layer and TopMetal1 absorbs its overflow.
+
+**It still fails**, at the same place:
+
+```
+[ERROR] [DRT-0218] Guide is not connected to design
+        for net _30574_ ... (10 nets)
+```
+
+| | Metal4 run | TopMetal1 run |
+|---|---|---|
+| DRT-0218 errors | 31 | 29 |
+| distinct nets | 11 | 10 |
+
+So the fix is real and it is not sufficient: 10 nets still have guides
+that do not reach the design. The remaining failure is a routing
+convergence problem on a die that is still ~26% over-subscribed, not a
+wrong routing layer.
+
+That is a separate piece of work from the routing layer, and this
+document does not claim it is solved.
+
 ## Antenna repair
 
 The first antenna check found 240 violating nets / 467 violating pins. The
