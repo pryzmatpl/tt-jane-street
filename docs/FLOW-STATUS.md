@@ -224,12 +224,70 @@ over-subscribed layer and TopMetal1 absorbs its overflow.
 | distinct nets | 11 | 10 |
 
 So the fix is real and it is not sufficient: 10 nets still have guides
-that do not reach the design. The remaining failure is a routing
-convergence problem on a die that is still ~26% over-subscribed, not a
-wrong routing layer.
+that do not reach the design.
 
-That is a separate piece of work from the routing layer, and this
-document does not claim it is solved.
+## The actual cause: SYNTH_STRATEGY, not the routing layer
+
+The 10 nets were never a routing-layer problem. The netlist is too big
+for the die.
+
+Comparing the CI run against the local run that closed at zero DRC
+(`ol-run14.log`, in the workspace root) -- **same RTL, same die, same
+density, same routing layer**:
+
+| | local (closes) | CI (fails) |
+|---|---|---|
+| `SYNTH_STRATEGY` | **AREA 0** | **DELAY 4** |
+| netlist cells | 28,420 | 45,470 |
+| `buf` cells | 983 | **13,768** |
+| `dfrbpq` (flops) | 8,110 | 8,842 |
+| chip area | 659,238 µm² | 849,800 µm² |
+| placement utilisation | **54.583%** | **74.088%** |
+| global-route usage | **55.46%** | 125.98% |
+| congested units | **0** | 346,471 |
+| routed nets | 28,439 | 45,489 |
+
+The flow packages differ:
+
+```
+local: /work/ol-patched/openlane/scripts/pyosys/synthesize.py
+CI:    librelane/scripts/pyosys/synthesize.py     (3.1.0rc1)
+```
+
+LibreLane 3.1.0rc1 defaults `SYNTH_STRATEGY` to `DELAY 4`, a
+timing-driven mapping. It inserts about 13,000 extra buffers to meet
+timing. On a die this size that is fatal: the design grows 29% in area
+and 19.5 points in utilisation, the global router ends up 26%
+over-subscribed with 346,471 congested units, and detailed routing
+cannot place the last 10 nets.
+
+`AREA 0` gives the 28,420-cell netlist, 54.583% utilisation, zero
+congestion, and the router converges 40504 → 20146 → ... → 0.
+
+**This is now set in `src/config.json`:**
+
+```
+SYNTH_STRATEGY = AREA 0
+```
+
+It survives the merge (tt-support-tools does not set it), and
+`tools/check_config_merge.py` now fails if it is anything other than
+`AREA 0` -- so a LibreLane upgrade that changes the default is caught
+in seconds instead of at detailed routing an hour later.
+
+### The timing cost
+
+`AREA 0` trades timing for area. The local run that closed with it
+still met timing:
+
+```
+RSZ-0098  No setup violations found
+RSZ-0046  Found 8109 endpoints with hold violations  ->  No hold violations found
+```
+
+So area-optimised synthesis still closes timing on this design, but
+that is one measured run and not a signoff. A `DELAY 4` build would
+have more timing margin if it could be placed at all.
 
 ## Antenna repair
 

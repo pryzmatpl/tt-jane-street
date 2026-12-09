@@ -35,6 +35,11 @@ ROOT = os.path.abspath(os.path.join(HERE, ".."))
 # The value src/config.json asks for.
 WANTED_LAYER = "TopMetal1"
 
+# The synthesis strategy the flow must use. AREA 0 gives the small
+# netlist (28420 cells) that fits the 8x4-tile die. DELAY 4 -- the
+# LibreLane 3.1.0rc1 default -- gives 45470 cells and does not fit.
+WANTED_STRATEGY = "AREA 0"
+
 
 class MissingDependency(Exception):
     """A tt-support-tools module could not be imported."""
@@ -129,15 +134,56 @@ def main():
     print(f"  PL_TARGET_DENSITY_PCT = {merged.get('PL_TARGET_DENSITY_PCT')!r}")
 
     print()
+    failed = False
+
     if merged.get("RT_MAX_LAYER") != WANTED_LAYER:
         print(f"FAIL  RT_MAX_LAYER is {merged.get('RT_MAX_LAYER')!r}, "
               f"the flow needs {WANTED_LAYER!r}")
         print("      The routing layer is being clobbered by tt-support-tools.")
         print("      See docs/TOOLCHAIN.md section 3.")
-        return 1
+        failed = True
+    else:
+        print("PASS  RT_MAX_LAYER survives the merge")
 
-    print("PASS  RT_MAX_LAYER survives the merge")
-    return 0
+    # SYNTH_STRATEGY decides how big the netlist is. LibreLane 3.1.0rc1
+    # defaults to DELAY 4, which is a timing-driven mapping: it inserts
+    # about 13000 extra buffers, the netlist goes from 28420 cells to
+    # 45470, and placement utilisation goes from 54.6% to 74.1%. The die
+    # is 8x4 tiles and cannot hold that, so the global router ends up
+    # 26% over-subscribed and detailed routing fails on 10 nets.
+    #
+    # This one is NOT set by tt-support-tools, so it survives the merge.
+    # The check is here because it is the setting most likely to be
+    # changed by a LibreLane upgrade, and nothing else would notice
+    # until the build failed at detailed routing an hour later.
+    want_strategy = ours.get("SYNTH_STRATEGY")
+    got_strategy = merged.get("SYNTH_STRATEGY")
+    if want_strategy is not None:
+        print()
+        print(f"SYNTH_STRATEGY:")
+        print(f"  src/config.json asks for = {want_strategy!r}")
+        print(f"  the flow will use         = {got_strategy!r}")
+        if got_strategy != want_strategy:
+            print(f"FAIL  SYNTH_STRATEGY is {got_strategy!r}, the flow "
+                  f"needs {want_strategy!r}")
+            print("      The netlist will be too big to place and route.")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        elif got_strategy != WANTED_STRATEGY:
+            # The value survived the merge, but it is the wrong value.
+            # DELAY 4 is the trap: it survives, it looks fine in the
+            # config, and it makes the netlist 60% bigger.
+            print(f"FAIL  SYNTH_STRATEGY is {got_strategy!r}, the flow "
+                  f"needs {WANTED_STRATEGY!r}")
+            print("      DELAY 4 inserts ~13000 extra buffers and the "
+                  "netlist no longer fits the die.")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        else:
+            print("PASS  SYNTH_STRATEGY survives the merge, and is "
+                  f"{WANTED_STRATEGY!r}")
+
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
