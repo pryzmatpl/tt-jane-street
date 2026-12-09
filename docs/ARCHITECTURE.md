@@ -176,15 +176,16 @@ gives 24 digital pins for everything, so the host bus is narrow:
 | Signal | Pin | Direction | Meaning |
 |---|---|---|---|
 | `HOST_WE` | `ui[0]` | in | write strobe |
-| `HOST_A0..2` | `ui[3:1]` | in | the register address |
-| `HOST_D0..2` | `uio[7:4]` | inout | the write data, one nibble per cycle |
+| `HOST_A0..2` | `ui[3:1]` | in | the window register (4 bits, see below) |
+| `HOST_D0..3` | `uio[7:4]` | inout | the data, one nibble per cycle |
 | `HOST_ACK` | `uo[0]` | out | the write was accepted |
 | `HOST_RVALID` | `uo[1]` | out | the read data is valid |
 
 A 32-bit host port would be nicer, but the shuttle does not have one.
-The write protocol is: the host presents four nibbles on the four data
-pins, then raises `HOST_WE`. The chip latches the nibbles into a
-32-bit word and commits the write.
+A word is 32 bits and the data bus is 4 bits wide, so a write is
+**eight** nibble cycles, least significant nibble first, and then
+`HOST_WE` for one cycle to commit. The chip latches the nibbles as they
+arrive and commits the whole word on the strobe.
 
 There is no host clock. The host is a slow microcontroller talking to a
 fast chip, and the `HOST_ACK` / `HOST_RVALID` handshake is what makes
@@ -192,19 +193,43 @@ that safe.
 
 ### The register map
 
-Relative to an engine's base, with a 256-byte stride per engine:
+Four address bits cannot address a 64-word instruction memory plus the
+engine registers, so the host bus does not carry an offset at all. It
+carries a **window register**, and the chip keeps two registers of its
+own that the window points through:
 
-| Offset | Register |
-|---|---|
-| `0x00` | PC — the program counter |
-| `0x04` | OSR — the output shift register |
-| `0x08` | ISR — the input shift register |
-| `0x0C` | DELAY — the delay counter |
-| `0x10` | PIN_MAP — the pin the engine samples |
-| `0x14` | ENABLE — the engine's enable bit |
-| `0x18` | IRQ_FLAG — the engine's interrupt flag |
-| `0x1C` | PIN_OUT — the pins the engine drives, read-only |
-| `0x20`+ | INSTR[n] — the instruction memory |
+- which engine the window is showing (`ENGINE`), and
+- which instruction word the loader is aiming at (`INSTR_ADDR`).
+
+| Window | Register | Meaning |
+|---|---|---|
+| 0 | PC | the program counter |
+| 1 | OSR | the output shift register |
+| 2 | ISR | the input shift register |
+| 3 | DELAY | the delay counter |
+| 4 | PIN_MAP | the pin the engine samples |
+| 5 | ENABLE | the engine's enable bit |
+| 6 | IRQ_FLAG | the engine's interrupt flag |
+| 7 | PIN_OUT | the pins the engine drives, read-only |
+| 8 | ENGINE | which engine the window is showing |
+| 9 | INSTR_ADDR | which instruction word INSTR_DATA writes |
+| A | INSTR_DATA | the instruction word itself, write-only |
+
+Loading a program is therefore: set window 8 to the engine, then for
+each word write the index to window 9 and the word to window A, then
+write 1 to window 5.
+
+The window is latched with the write and the commit happens on the
+following cycle, so the host may present the next transfer's address
+immediately after the strobe.
+
+### Reading
+
+There is no read strobe. "No write" cannot mean "read", because every
+idle cycle would look like a read and the chip would present data
+forever. So the host **reads by writing** the window register it wants,
+and the chip answers one cycle later with `HOST_RVALID` high. The one
+exception is `INSTR_DATA`, which is write-only and gets no answer.
 
 ## Reset
 
