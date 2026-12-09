@@ -87,7 +87,7 @@ test-rtl:
 test-cocotb:
 	@if python3 -c "import cocotb" 2>/dev/null; then \
 	    cd $(ROOT)/test && \
-	    CM=$$($(PYTHON) -c "import cocotb, os; print(os.path.join(os.path.dirname(cocotb.__file__), 'share', 'makefiles'))") && \
+	    CM=$$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
 	    export PYTHONPATH=$(ROOT)/test:$$PYTHONPATH && \
 	    rm -rf sim_build results.xml && \
 	    $(MAKE) -f $$CM/Makefile.sim \
