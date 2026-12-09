@@ -147,6 +147,46 @@ pass 2: 12106 → 4353 → 3730 → 1011 → 520 → 377 → 216 → 186 → 146
 pass 3: 704 → 144 → 68 → 67 → 65 → 52 → 48 → 48 → 48 → 44 → 44 → 11 → 11 → 0
 ```
 
+### The published artefact was NOT built with these two settings
+
+This needs saying plainly, because the routing-by-layer table above
+lists 41,636 µm of TopMetal1 routing and the released DEF does not
+contain it.
+
+Counting the released `def/tt_um_jane_street.def`:
+
+| layer | power grid (`NEW`) | signal routing (`ROUTED`) |
+|---|---|---|
+| Metal1 | 165,927 | 2 |
+| Metal2 | 460,885 | 32,177 |
+| Metal3 | 233,261 | 11,096 |
+| Metal4 | 36,039 | 594 |
+| TopMetal1 | 709 | **0** |
+
+**TopMetal1 carries no signal routing at all.** The 709 TopMetal1
+shapes are the power grid.
+
+The reason is found in the checkout the release run was driven from
+(`tt-run/proj/src/config.json`): it has `PL_TARGET_DENSITY_PCT: 60` --
+the default -- and **no `RT_MAX_LAYER` key at all**. So the run used
+the Metal4 cap and the default density, not the two settings above.
+
+So, precisely:
+
+* The **numbers** in the release (0 routing DRC, +5.042 ns setup, 0
+  violations) are the numbers of that run, and they are real.
+* The **routing layer** in the release is Metal4, not TopMetal1. The
+  41,636 µm TopMetal1 figure in the table above belongs to a different
+  run -- the converging one described here -- and is not in the released
+  artefact.
+
+The fix is already in `src/config.json` in this repository, and
+`tools/check_config_merge.py` now fails if it stops reaching the flow.
+What has not happened yet is a release built with the settings
+actually applied. Until there is one, the honest statement is that the
+published GDS is a Metal4-routed build, and the TopMetal1 numbers in
+this document describe a configuration the artefact does not use.
+
 ## Antenna repair
 
 The first antenna check found 240 violating nets / 467 violating pins. The
