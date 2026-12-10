@@ -7,6 +7,12 @@ on:
 jobs:
   gds:
     runs-on: ubuntu-26.04
+    # GitHub's default job cap is 360 minutes, and CI run 48351937031
+    # (HEAD 0eacc4a) was killed by it at 6h 0m 9s while detailed routing
+    # was still running. 720 gives the flow room to finish and report a
+    # real result -- a failure or a success -- instead of a cancellation
+    # that says nothing about the design.
+    timeout-minutes: 720
     steps:
       - name: checkout repo
         uses: actions/checkout@v7

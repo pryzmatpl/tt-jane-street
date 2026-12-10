@@ -1,0 +1,13 @@
+# Layer the docker CLI onto the CI reproduction image so that LibreLane's
+# --dockerized mode can start the flow container from inside.
+#
+# CI's runner is a plain ubuntu-26.04 with the docker CLI available and
+# the docker socket mounted, and it has NO native yosys -- only the
+# pip-installed yowasp-yosys. That matters: LibreLane's
+# create_blackbox_model calls yosys with stdout=subprocess.PIPE and
+# check_call (which never drains the pipe), and that deadlocks with the
+# native yosys but not with yowasp-yosys.
+FROM tt-ci-repro:cairo
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      docker.io \
+    && rm -rf /var/lib/apt/lists/*

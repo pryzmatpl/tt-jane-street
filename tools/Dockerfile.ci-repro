@@ -1,0 +1,48 @@
+# Reproduce the CI GDS build toolchain locally.
+#
+# CI (TinyTapeout/tt-gds-action@ttihp27a) does, on ubuntu-26.04 with
+# Python 3.11:
+#   pip install -r tt/requirements.txt
+#   pip install librelane==3.1.0rc1
+#   ./tt/tt_tool.py --create-user-config --pdk ihp-sg13cmos5l
+#   ./tt/tt_tool.py --harden --pdk ihp-sg13cmos5l
+#
+# --harden invokes:
+#   python -m librelane --docker-no-tty --dockerized --pdk ihp-sg13cmos5l \
+#       --run-tag wokwi --force-run-dir runs/wokwi src/config_merged.json
+#
+# The --dockerized flag makes LibreLane run the flow inside its own
+# container. Here we run --no-docker inside THIS container instead, with
+# the same PDK root, so the flow is identical but self-contained.
+FROM python:3.11-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PDK_ROOT=/pdk \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git make gcc g++ build-essential \
+      libmagic1 libgl1 libglu1-mesa libxmu6 libxext6 \
+      libcairo2 librsvg2-bin \
+      tcl tk zlib1g \
+      python3-dev \
+      curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# The flow tools: OpenROAD, yosys, klayout, magic, netgen.
+# These are the ones the LibreLane flow calls by name.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openroad yosys klayout magic netgen \
+    && rm -rf /var/lib/apt/lists/* || echo "NOTE: distro tool packages unavailable; the flow will need the container image instead"
+
+# The exact LibreLane version CI pins for ihp-sg13cmos5l.
+RUN pip install --no-cache-dir librelane==3.1.0rc1
+
+# tt-support-tools requirements (the action installs these before librelane).
+COPY tt-support-tools/requirements.txt /tmp/tt-req.txt
+RUN pip install --no-cache-dir -r /tmp/tt-req.txt || \
+    pip install --no-cache-dir PyYAML chevron gdstk klayout requests click \
+        matplotlib numpy pillow pyserial virtualenv
+
+WORKDIR /work
+CMD ["/bin/bash"]

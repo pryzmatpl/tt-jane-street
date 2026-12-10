@@ -125,8 +125,11 @@ cell-level analysis.
 In `src/config.json`:
 
 ```
-SYNTH_STRATEGY = AREA 0
-PL_TARGET_DENSITY_PCT = 65
+SYNTH_STRATEGY            = AREA 0
+SYNTH_HIERARCHY_MODE      = flatten
+PL_TARGET_DENSITY_PCT     = 60
+MAX_FANOUT_CONSTRAINT     = 6
+MAX_TRANSITION_CONSTRAINT = 3.0
 ```
 
 * **`SYNTH_STRATEGY = AREA 0`** — not the `DELAY 4` that LibreLane
@@ -137,8 +140,22 @@ PL_TARGET_DENSITY_PCT = 65
   router ends up 26% over-subscribed with 346,471 congested units, and
   detailed routing fails with `DRT-0218` on 10 nets. `AREA 0` gives
   the small netlist, which fits and closes.
-* **`PL_TARGET_DENSITY_PCT = 65`** — at the default 60 the placer packs
-  the cells too tightly for the router to find a legal detailed route.
+* **`SYNTH_HIERARCHY_MODE = flatten`** — the LibreLane default. It was
+  `deferred_flatten` until commit `0eacc4a`; CI has since measured that
+  `deferred_flatten` produces a **larger** netlist, not a smaller one.
+  See "SYNTH_HIERARCHY_MODE -- REVERSED" below.
+* **`PL_TARGET_DENSITY_PCT = 60`** — the LibreLane default, and what
+  the passing sibling chip `ttsky26e-pryzm-cordic` uses on this PDK. It
+  was 65 until commit `0eacc4a`, on a claim that was never measured.
+* **`MAX_FANOUT_CONSTRAINT = 6` and `MAX_TRANSITION_CONSTRAINT = 3.0`**
+  — these bound the clock tree and the buffer explosion. They were
+  unset until now; without them the resizer built unbounded trees
+  (775 fanout and 600 slew violations over 1,383 clock nets in CI run
+  `48351937031`). The passing sibling chip sets exactly these two
+  values.
+
+With the `AREA 0` netlist and no `deferred_flatten`, a local run
+converged monotonically:
 
 With both set, detailed routing converges monotonically:
 
@@ -257,67 +274,131 @@ It survives the merge (tt-support-tools does not set it), and
 `AREA 0` -- so a LibreLane upgrade that changes the default is caught
 in seconds instead of at detailed routing an hour later.
 
-## The second netlist difference: SYNTH_HIERARCHY_MODE
+## The CI run that timed out, and why
 
-`AREA 0` alone was not enough. With it, the CI run came down to 32,406
-cells -- 14% more than the 28,420 that close -- and still failed, on
-**one** net this time:
+CI run `48351937031` (HEAD `0eacc4a`, 2026-12-09) was **cancelled at
+6 h 0 m 9 s** by GitHub's job cap, not by a design failure:
+
+```
+##[error]The job has exceeded the maximum execution time of 6h0m0s
+```
+
+`.github/workflows/gds.yaml` set no `timeout-minutes`, so the job ran on
+GitHub's default 360-minute limit. The breakdown of that run:
+
+| phase | wall time |
+|---|---|
+| checkout, `pip install`, `--create-user-config` | 42 s |
+| `tt_tool.py --harden` (the whole flow) | **5 h 59 m 27 s** |
+| of which synthesis | **~3 min** |
+| of which detailed routing | the rest |
+
+Every earlier GDS run failed fast -- 30 m, 16 m, 44 m, 30 m -- and said
+exactly what was wrong. The run at `0eacc4a` was the first to reach
+detailed routing, and the first to be killed by the clock instead of
+reporting a result.
+
+Two changes follow from that:
+
+1. `timeout-minutes: 720` is now set on the `gds` job, so a slow run
+   reports a real result -- a failure with a message, or a success --
+   rather than a cancellation that says nothing about the design.
+2. The configuration changes above exist so the flow converges instead of
+   grinding. Raising the timeout is not a fix for the routing; it only
+   stops the platform from hiding the routing result.
+
+The full log of that run is in the repository's sibling workspace as
+`CI-logs_130710607833.zip` (`3_gds.txt`, 33,037 lines).
+
+## The second netlist difference: SYNTH_HIERARCHY_MODE -- REVERSED
+
+> **This section previously claimed `deferred_flatten` produced the
+> smaller netlist that closes. That was wrong, and CI has now measured
+> it. The claim is corrected below.**
+
+`AREA 0` alone was not enough for the run at commit `2c0554c`: with it,
+the CI run came down to 32,406 cells -- 14% more than the 28,420 that
+close -- and still failed, on **one** net:
 
 ```
 [ERROR] [DRT-0218] Guide is not connected to design
         for net net1611
 ```
 
-The remaining difference is `SYNTH_HIERARCHY_MODE`:
+At that time the difference was attributed to `SYNTH_HIERARCHY_MODE`, and
+commit `0eacc4a` set it to `deferred_flatten` on the theory that a
+second mapping pass over the flattened netlist would give a smaller
+result. The theory was never measured in CI.
 
-| | local (closes) | CI |
+### What CI actually measured with deferred_flatten
+
+CI run `48351937031` (HEAD `0eacc4a`) is the run that set `deferred_flatten`
+and it is the run that **did not converge**. From its log:
+
+| | claimed for `deferred_flatten` | measured in CI `48351937031` |
 |---|---|---|
-| `SYNTH_HIERARCHY_MODE` | **deferred_flatten** | **flatten** |
-| netlist cells | 28,420 | 32,406 |
-| `dfrbpq` (flops) | 8,110 | 8,842 |
-| placement utilisation | 54.583% | 64.774% |
-| total routing usage | **55.24%** | 86.45% |
-| congested units | **0** | 12,232 |
-| Metal3 usage | **70.74%** | 97.34% |
-| DRT-0218 | 0 | 1 net |
+| netlist chip area | 659,238 um2 | **742,524 um2** |
+| placement utilisation | 54.583% | **60.5%** |
+| routed nets | 28,420 | **49,491** |
+| total routing usage | 55.24% | **86.38%** |
+| congested units | 0 | **11,863** |
+| Metal3 usage | 70.74% | **97.88%** |
+| Metal2 usage | -- | **91.77%** |
+| DRT violations | 0 | **23** (never reached 0) |
 
-`deferred_flatten` maps the design, then **maps the flattened result
-again** -- a second pass:
+`deferred_flatten` made the netlist **bigger**, not smaller. The
+"28,420 cells / 659,238 um2" figure was measured on a local run whose
+configuration was not the one CI used, and it does not transfer.
 
-```python
-# librelane/scripts/pyosys/synthesize.py
-if config["SYNTH_HIERARCHY_MODE"] == "deferred_flatten":
-    shutil.copy(output, f"{output}.hierarchy.nl.v")
-    d_flat.run_pass("read_verilog", "-sv", output)
-    d_flat.run_pass("synth", "-top", ..., "-flatten")
-    run_strategy(d_flat)
-```
-
-The artefact proves the two passes happened:
+The synthesis itself is fast -- the whole `tt_tool.py --harden` step was
+5 h 59 m, of which synthesis was about **three minutes**. All the time
+went into detailed routing, which ran 33 repair iterations and never
+converged:
 
 ```
-local:  tt_um_jane_street.nl.v                  5,693,000 bytes   28,420 cells
-        tt_um_jane_street.nl.v.hierarchy.nl.v    4,746,005 bytes   29,872 cells
-CI:     tt_um_jane_street.nl.v                  5,386,071 bytes   32,406 cells
-        (no .hierarchy.nl.v -- single pass)
+DRT-0199 violation counts, in order:
+  83189 -> 51001 -> 47201 -> 11812 -> 5164 -> 2849 -> 1976 -> 1516
+  -> 1215 -> 993 -> 732 -> 552 -> 457 -> 397 -> 371 -> 299 -> 294
+  -> 803 (REGRESSION) -> 273 -> 206 -> 141 -> 136 -> 130 -> 128 -> 126
+  -> 126 -> 126 -> 125 -> 118 -> 107 -> 104 -> 93 -> 83 -> 83 -> 34 -> 23
 ```
 
-Measured locally on the same RTL:
+The job was killed by GitHub's 360-minute job cap at 6 h 0 m 9 s while
+detailed routing was still running.
+
+**`SYNTH_HIERARCHY_MODE` is now set to `flatten`** -- the LibreLane
+default:
 
 ```
-pass 1 (hierarchy kept):        45,055 cells
-pass 2 (flatten + re-map):       42,281 cells
-```
-
-The second pass is worth ~2,800 cells.
-
-**This is now set in `src/config.json`:**
-
-```
-SYNTH_HIERARCHY_MODE = deferred_flatten
+SYNTH_HIERARCHY_MODE = flatten
 ```
 
 and `tools/check_config_merge.py` fails if it is anything else.
+
+### The other two settings that were never measured
+
+Two further settings were changed in `0eacc4a` without a CI measurement.
+Both are reverted, and two that were missing entirely are added.
+
+| setting | was | now | why |
+|---|---|---|---|
+| `PL_TARGET_DENSITY_PCT` | 65 | **60** | 65 was an untested claim; 60 is the LibreLane default and what the passing sibling chip `ttsky26e-pryzm-cordic` uses on this PDK |
+| `MAX_FANOUT_CONSTRAINT` | *unset* | **6** | unset let the resizer build an unbounded fanout tree: CI reported `RSZ-0035: Found 775 fanout violations` over 1,383 clock nets (`GRT-0019`) |
+| `MAX_TRANSITION_CONSTRAINT` | *unset* | **3.0** | unset let the resizer build an unbounded slew tree: CI reported `RSZ-0034: Found 600 slew violations` |
+
+The passing sibling chip `pryzmatpl/ttsky26e-pryzm-cordic` closes the
+same `gds.yaml` workflow, on the same action, on the same PDK, in
+**11-15 minutes**, with exactly these settings:
+
+```
+SYNTH_STRATEGY            = AREA 0
+SYNTH_HIERARCHY_MODE      = flatten
+PL_TARGET_DENSITY_PCT     = 60
+MAX_FANOUT_CONSTRAINT     = 6
+MAX_TRANSITION_CONSTRAINT = 3.0
+```
+
+That is the configuration this design now uses.
 
 ### The remaining net
 

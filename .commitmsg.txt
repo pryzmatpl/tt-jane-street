@@ -1,0 +1,47 @@
+Revert the untested flow settings; document the local run
+
+CI run 48351937031 (HEAD 0eacc4a) was killed by GitHub's 6-hour job
+cap while detailed routing was still running. It is the first run to
+reach detailed routing and the first to be killed by the clock instead
+of reporting a result.
+
+What that run actually measured contradicts the settings that 0eacc4a
+had introduced:
+
+  SYNTH_HIERARCHY_MODE = deferred_flatten
+      claimed: 28420 cells / 659238 um2 -- smaller, so it fits
+      measured: 742524 um2 chip area, 49491 routed nets -- LARGER
+      global router: 86.38% used, 11863 congested units, Metal3 97.88%
+      detailed routing: 33 repair iterations, never converged
+
+  PL_TARGET_DENSITY_PCT = 65
+      never measured; the run that timed out used it and still left
+      11863 congested units
+
+  MAX_FANOUT_CONSTRAINT / MAX_TRANSITION_CONSTRAINT
+      unset, so the resizer built unbounded trees:
+      RSZ-0035 775 fanout violations, RSZ-0034 600 slew violations
+      over 1383 clock nets (GRT-0019)
+
+Reverted to the configuration the passing sibling chip
+ttsky26e-pryzm-cordic uses on the same PDK and the same action:
+
+  SYNTH_STRATEGY            = AREA 0
+  SYNTH_HIERARCHY_MODE      = flatten
+  PL_TARGET_DENSITY_PCT     = 60
+  MAX_FANOUT_CONSTRAINT     = 6
+  MAX_TRANSITION_CONSTRAINT = 3.0
+
+check_config_merge.py now fails the build if any of the five is lost in
+the merge with tt-support-tools' user_config.
+
+The workflow gets timeout-minutes: 720, so a slow run reports a real
+result rather than a cancellation that says nothing about the design.
+
+docs/FLOW-STATUS.md is corrected -- the deferred_flatten rationale was
+wrong and is marked as reversed, with the CI numbers that reverse it.
+
+docs/LOCAL-RUN.md records how to run the flow locally the way CI does,
+including the finding that the flow image's native synthesis binary
+deadlocks LibreLane's blackbox step (check_call with an undrained
+pipe) while the CI runner's WASM build does not.

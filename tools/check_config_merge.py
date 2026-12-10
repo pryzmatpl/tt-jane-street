@@ -50,11 +50,31 @@ WANTED_LAYER = "Metal4"
 # LibreLane 3.1.0rc1 default -- gives 45470 cells and does not fit.
 WANTED_STRATEGY = "AREA 0"
 
-# The synthesis hierarchy mode. deferred_flatten synthesises and then
-# re-synthesises the flattened netlist, which gives a smaller netlist:
-# 28420 cells / 8110 flops, against 32406 / 8842 for plain flatten.
-# The die is 8x4 tiles, so the smaller netlist is the one that fits.
-WANTED_HIERARCHY_MODE = "deferred_flatten"
+# The synthesis hierarchy mode. plain flatten is the LibreLane 3.1.0rc1
+# default and is what the flow must use.
+#
+# It was 'deferred_flatten' until commit 0eacc4a, on the belief that a
+# second mapping pass over the flattened netlist gives a smaller netlist.
+# CI run 48351937031 (HEAD 0eacc4a) measured the opposite: 742524 um2
+# of chip area and 49491 routed nets, against the 659238 um2 the
+# deferred_flatten rationale claimed. The larger netlist is what made
+# the global router report 11863 congested units with Metal3 at 97.88%,
+# and detailed routing ran 33 repair iterations without converging
+# until the job hit GitHub's 6-hour cap.
+WANTED_HIERARCHY_MODE = "flatten"
+
+# The placement density target. 60 is the LibreLane default and what the
+# passing sibling chip (ttsky26e-pryzm-cordic) uses on this PDK. It was
+# 65 until commit 0eacc4a, on an untested claim that 60 packs the cells
+# too tightly to route.
+WANTED_DENSITY_PCT = 60
+
+# The fanout and transition limits. These bound the clock tree and the
+# buffer explosion that fill Metal2 and Metal3. Without them CI run
+# 48351937031 reported 775 fanout violations and 600 slew violations
+# over 1383 clock nets.
+WANTED_MAX_FANOUT = 6
+WANTED_MAX_TRANSITION = 3.0
 
 
 class MissingDependency(Exception):
@@ -252,6 +272,50 @@ def main():
         else:
             print("PASS  SYNTH_HIERARCHY_MODE survives the merge, and is "
                   f"{WANTED_HIERARCHY_MODE!r}")
+
+    # PL_TARGET_DENSITY_PCT sets how tightly the placer packs the cells.
+    # Too tight and the router cannot find a legal route; too loose and
+    # the design does not fit the die. 60 is the LibreLane default and
+    # what the passing sibling chip uses on this PDK.
+    want_density = ours.get("PL_TARGET_DENSITY_PCT")
+    got_density = merged.get("PL_TARGET_DENSITY_PCT")
+    if want_density is not None:
+        print()
+        print(f"PL_TARGET_DENSITY_PCT:")
+        print(f"  src/config.json asks for = {want_density!r}")
+        print(f"  the flow will use         = {got_density!r}")
+        if got_density != WANTED_DENSITY_PCT:
+            print(f"FAIL  PL_TARGET_DENSITY_PCT is {got_density!r}, the "
+                  f"flow needs {WANTED_DENSITY_PCT!r}")
+            print("      65 was never measured in CI and still left 11863 "
+                  "congested units.")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        else:
+            print(f"PASS  PL_TARGET_DENSITY_PCT survives the merge, and is "
+                  f"{WANTED_DENSITY_PCT!r}")
+
+    # The fanout and transition limits bound the clock tree and the
+    # buffer explosion. Without them the resizer builds unbounded trees:
+    # CI run 48351937031 reported 775 fanout and 600 slew violations
+    # across 1383 clock nets.
+    for key, wanted in (("MAX_FANOUT_CONSTRAINT", WANTED_MAX_FANOUT),
+                        ("MAX_TRANSITION_CONSTRAINT", WANTED_MAX_TRANSITION)):
+        got = merged.get(key)
+        if got is None:
+            print()
+            print(f"FAIL  {key} is not set")
+            print("      Without it the resizer builds an unbounded fanout "
+                  "tree, which is what congested Metal2 and Metal3.")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        elif got != wanted:
+            print()
+            print(f"FAIL  {key} is {got!r}, the flow needs {wanted!r}")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        else:
+            print(f"PASS  {key} = {got!r}")
 
     return 1 if failed else 0
 
