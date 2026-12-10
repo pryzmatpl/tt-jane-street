@@ -1,46 +1,60 @@
-Spread the routing demand over several layers with a wire-length limit
+Run the resizer after global routing, where the congestion is known
 
-The flow reaches detailed routing and fails there with DRT-0218 on three
-nets. The measured reason (run of 92342c8, full numbers in
-docs/FLOW-STATUS.md):
+LibreLane's classic flow leaves the post-global-routing design repair
+off by default:
 
-  Layer         Resource        Demand        Usage (%)    Congestion
-  Metal1               0             0            0.00%             0
-  Metal2          212597        201136           94.61%          2308
-  Metal3          261030        269868          103.39%         22967
-  Metal4          210102        157612           75.02%          2048
-  Total           683729        628616           91.94%         27323
+  RUN_POST_GRT_DESIGN_REPAIR   default false
+  RUN_POST_GRT_RESIZER_TIMING  default false
 
-Total demand is 8.06% BELOW total capacity. The design does not run
-out of routing resources -- it runs out of capacity on the wrong
-layer. Metal3 is 3.39% over while a quarter of Metal4 sits idle,
-because the demand is long runs that belong to Metal3. Metal1 is not
-an alternative: PDN_RAIL_LAYER is Metal1, so the power rails are
-there, and RT_MIN_LAYER correctly stays at Metal2.
+Without the first, the flow goes global route -> antenna check ->
+detailed route, so detailed routing inherits whatever the global
+router produced. When the global router cannot complete a net, it
+emits a guide made of disconnected fragments, and detailed routing
+then dies with DRT-0218.
 
-The three failing nets are exactly the ones the global router could
-not complete: their guides come out as disconnected fragments rather
-than one path.
+OpenROAD.RepairDesignPostGRT is the only step in the flow that runs
+the resizer AFTER global routing, so it is the only one that can act
+on where the congestion actually is. It also re-runs global routing
+after the repair (GRT_DESIGN_REPAIR_RUN_GRT defaults to true).
 
-The lever is OpenROAD's -max_wire_length. A net longer than the limit
-is split into shorter segments joined by a buffer, and each segment is
-routed independently, so the net spreads over several layers.
+Measured, with the step enabled and GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH
+at its default of 0:
 
-The limit was measured, not guessed. At 200 um the resizer split 1209
-nets into 20741 buffers, utilization went from 85.0% to 92.6%, and
-detailed placement failed with DPL-0033 (overlap and padding checks).
-At 400 um only 424 nets exceed the limit, which keeps the buffer area
-a fraction of that.
+  Metal2  94.50%   Metal3 103.39%   Metal4 74.73%   total 91.82%
+  (baseline without the step: 94.61 / 103.39 / 75.02 / 91.94)
 
-  DESIGN_REPAIR_MAX_WIRE_LENGTH = 400
-  CTS_CLK_MAX_WIRE_LENGTH       = 400
+The repair inserted 7 buffers in 19 nets and left Metal3 at exactly
+103.39%. It had no lever to pull: with the wire-length cap at 0 it is
+not allowed to split a net, and splitting is the only way to move
+demand off a congested layer.
 
-check_config_merge.py fails the build if either is lost in the merge
-with tt-support-tools' user_config.
+So the cap is set to 200 um as well. This is a different variable from
+DESIGN_REPAIR_MAX_WIRE_LENGTH, which applies before global routing --
+that one was measured and rejected, because splitting a net before the
+router has run adds vias to the very layer that is overflowing. Here
+the router has already run, so the split lands where the congestion is.
 
-GRT_LAYER_ADJUSTMENTS was tried as well -- giving Metal4 30% more
-capacity -- and removed again: it was applied to the tool, and the run
-came out byte for byte identical (same 55138 nets, same 6423537 um
-wirelength, same 558005 vias, same congestion report). It biases the
-congestion cost function; it does not change the capacity the router
-is constrained by.
+check_config_merge.py fails the build if either setting is lost in the
+merge.
+
+docs/FLOW-STATUS.md records the measurements, including the two
+approaches that did not work and why:
+
+  - GRT_LAYER_ADJUSTMENTS (give Metal4 30% more capacity) changed
+    nothing at all: byte-identical nets, wirelength, vias and
+    congestion report. It biases the congestion cost function; it does
+    not change the capacity the router is constrained by.
+
+  - a pre-routing wire-length limit made it worse. At 400 um, Metal3
+    went from 103.39% to 106.61% and total congestion from 27,323 to
+    38,388: every split needs a via, and the via stack consumes the
+    same Metal3 capacity that is overflowing.
+
+The underlying reason is the die shape. The four routing layers
+alternate Metal1(H) Metal2(V) Metal3(H) Metal4(V), so Metal4's spare
+25% is on a VERTICAL layer and cannot take Metal3's HORIZONTAL demand.
+Metal1 is the only other horizontal layer and it carries the power
+rails (PDN_RAIL_LAYER = Metal1). And the die cannot be made squarer:
+the Jane Street tile grid offers 8x4 as the maximum, and the design's
+1,026,847 um2 of instances only fit in an 8x4 grid -- 4x4 would need
+169% utilization and 6x4 would need 112%.

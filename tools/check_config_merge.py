@@ -76,19 +76,23 @@ WANTED_DENSITY_PCT = 60
 WANTED_MAX_FANOUT = 6
 WANTED_MAX_TRANSITION = 3.0
 
-# The maximum wire length the resizer will leave in one piece. A net
-# longer than this is split into shorter segments joined by a buffer,
-# and each segment is routed independently -- so the net ends up spread
-# over several layers instead of hogging one.
+# The resizer design repair after global routing. LibreLane leaves it
+# off by default (RUN_POST_GRT_DESIGN_REPAIR defaults to false), and
+# without it the flow goes global route -> antenna check -> detailed
+# route, so detailed routing inherits the global router's broken guides
+# and fails with DRT-0218.
 #
-# Unlimited (0.0) is what put the routing demand on Metal3 and left
-# Metal4 a quarter idle; see docs/FLOW-STATUS.md.
-WANTED_MAX_WIRE_LENGTH = 400
+# It is the only step in the flow that runs the resizer after global
+# routing, so it is the only one that can act on where the congestion
+# actually is. LibreLane calls it experimental and warns about hangs,
+# so it is measured, not assumed.
+WANTED_POST_GRT_DESIGN_REPAIR = 1
 
-# The same limit for the clock tree. Clock buffers are 66010 um2 of the
-# 1026850 um2 of instance area, and an unroutable clock net fails the
-# whole design.
-WANTED_CLK_MAX_WIRE_LENGTH = 400
+# The wire-length cap for the post-global-routing repair. With the cap
+# at 0 the step has no lever: it inserted 7 buffers in 19 nets and left
+# Metal3 at exactly 103.39%.
+WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
+
 
 
 class MissingDependency(Exception):
@@ -314,7 +318,11 @@ def main():
     # CI run 48351937031 reported 775 fanout and 600 slew violations
     # across 1383 clock nets.
     for key, wanted in (("MAX_FANOUT_CONSTRAINT", WANTED_MAX_FANOUT),
-                        ("MAX_TRANSITION_CONSTRAINT", WANTED_MAX_TRANSITION)):
+                        ("MAX_TRANSITION_CONSTRAINT", WANTED_MAX_TRANSITION),
+                        ("RUN_POST_GRT_DESIGN_REPAIR",
+                         WANTED_POST_GRT_DESIGN_REPAIR),
+                        ("GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH",
+                         WANTED_POST_GRT_MAX_WIRE_LENGTH)):
         got = merged.get(key)
         if got is None:
             print()
@@ -330,36 +338,6 @@ def main():
             failed = True
         else:
             print(f"PASS  {key} = {got!r}")
-
-    # The wire-length limits are what spread the routing demand over
-    # several layers instead of letting one layer carry it.
-    #
-    # With no limit the router runs a long net straight across the die
-    # on one layer. That is what the measured run did: Metal3 ended at
-    # 103.39% with Metal4 at 75.02% -- a quarter of Metal4 idle -- and
-    # detailed routing then failed with DRT-0218 on three nets whose
-    # global-route guides came out in disconnected fragments.
-    for key, wanted in (
-        ("DESIGN_REPAIR_MAX_WIRE_LENGTH", WANTED_MAX_WIRE_LENGTH),
-        ("CTS_CLK_MAX_WIRE_LENGTH", WANTED_CLK_MAX_WIRE_LENGTH),
-    ):
-        got = merged.get(key)
-        print()
-        print(f"{key}:")
-        print(f"  src/config.json asks for = {ours.get(key)!r}")
-        print(f"  the flow will use         = {got!r}")
-        if got is None:
-            print(f"FAIL  {key} is not set")
-            print("      Unlimited wire length is what concentrates the "
-                  "routing demand")
-            print("      on Metal3. See docs/FLOW-STATUS.md.")
-            failed = True
-        elif got != wanted:
-            print(f"FAIL  {key} is {got!r}, the flow needs {wanted!r}")
-            print("      See docs/FLOW-STATUS.md.")
-            failed = True
-        else:
-            print(f"PASS  {key} survives the merge, and is {got!r}")
 
     return 1 if failed else 0
 

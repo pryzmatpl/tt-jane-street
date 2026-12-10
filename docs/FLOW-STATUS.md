@@ -341,35 +341,96 @@ Across all 55,135 guided nets there are no degenerate (zero-length)
 guides, so this is not a truncation bug -- it is the global router
 giving up on three nets because the layer they need is full.
 
-### The fix, and how it was chosen
+### Why the obvious fixes do not work
 
-The lever is OpenROAD's `-max_wire_length`: a net longer than the
-limit is split into shorter segments joined by a buffer, and each
-segment is routed independently, so the net spreads over several
-layers instead of hogging one.
+**Metal1 cannot take the load.** `PDN_RAIL_LAYER` is Metal1, so the
+power rails are there and `RT_MIN_LAYER` correctly stays at Metal2.
 
-The limit was measured, not guessed:
-
-| limit | nets over it | resizer output | utilization | result |
-|---|---|---|---|---|
-| 0 (unlimited) | -- | 0 buffers | 85.0% | DRT-0218 on 3 nets |
-| 200 um | 1928 | 20741 buffers in 1209 nets | **92.6%** | **DPL-0033** detailed placement failed (overlap, padding) |
-| **400 um** | 424 | -- | ~86-87% | the setting in use |
-
-At 200 um the split was far more aggressive than the net count
-suggested -- 20,741 buffers for 1,209 nets -- and the area cost broke
-detailed placement. At 400 um only 424 nets exceed the limit, which
-keeps the buffer area a fraction of that.
+**The idle capacity is on the wrong axis.** The four routing layers
+alternate:
 
 ```
-DESIGN_REPAIR_MAX_WIRE_LENGTH = 400
-CTS_CLK_MAX_WIRE_LENGTH       = 400
+Metal1  HORIZONTAL   <- power rails
+Metal2  VERTICAL
+Metal3  HORIZONTAL   <- 103.39% used
+Metal4  VERTICAL     <- 75.02% used
 ```
 
-`tools/check_config_merge.py` fails the build if either is lost in the
-merge.
+Metal4's 52,490 spare units are on a **vertical** layer, and Metal3's
+problem is **horizontal** demand. A horizontal run cannot be moved to
+Metal4. The only other horizontal layer is Metal1, which holds the
+power rails.
 
-### One setting that was tried and does nothing
+**The die shape is the underlying reason.** The die is 1724.16 x
+710.64 um -- 2.43x wider than tall -- because the Jane Street tile
+grid offers 8x4 as the maximum, and the design's 1,026,847 um2 of
+instances only fit in an 8x4 grid:
+
+| tiles | die area | utilization the design would need |
+|---|---|---|
+| 4x4 | 607,171 um2 | 169% -- does not fit |
+| 6x4 | 916,214 um2 | 112% -- does not fit |
+| **8x4** | **1,225,257 um2** | **84% -- fits** |
+
+A squarer die would balance the routing, but the design does not fit
+in one. The geometry is fixed by the project.
+
+**`GRT_LAYER_ADJUSTMENTS` does nothing.** Giving Metal4 30% more
+capacity was tried on the theory that the router would then prefer
+it. It was applied -- the tool saw it, in the step's `_env.tcl`:
+
+```
+set ::env(GRT_LAYER_ADJUSTMENTS) "0.0 0.0 0.0 0.3 0.0"
+```
+
+and the run came out **byte for byte identical**: same 55,138 nets,
+same 6,423,537 um wirelength, same 558,005 vias, same congestion
+report to two decimals. `set_global_routing_layer_adjustment` biases
+the congestion cost function; it does not change the capacity the
+router is constrained by. It has been removed again rather than left in
+as decoration.
+
+**A wire-length limit makes it worse.** OpenROAD's
+`-max_wire_length` splits a long net into buffered segments so that it
+spreads over several layers. That is the right idea in principle, and
+it was measured at two limits:
+
+| limit | nets over it | resizer output | utilization | Metal3 | total congestion |
+|---|---|---|---|---|---|
+| 0 (unlimited) | -- | 0 buffers | 85.0% | 103.39% | 27,323 |
+| 200 um | 1928 | 20741 buffers in 1209 nets | **92.6%** | -- | -- |
+| 400 um | 424 | 13201 buffers in 1015 nets | 87.0% | **106.61%** | **38,388** |
+
+At 200 um the buffer area broke detailed placement outright
+(DPL-0033, overlap and padding checks failed at 92.6% utilization).
+
+At 400 um placement passed, but the congestion got **worse**: Metal3
+went from 103.39% to 106.61% and total congestion from 27,323 to
+38,388. The reason is that every split needs a via, and the via stack
+consumes the very Metal3 capacity that is overflowing. Splitting a net
+across layers moves the wire but adds the layer-change cost to the
+same layer. Detailed routing still failed, with DRT-0218 on one net
+instead of three.
+
+So the wire-length limit was **measured and rejected**, and removed
+again. It is not in the config.
+
+### What the design is actually spending its area on
+
+```
+multi_input_combinational_cell    296,021 um2   28.8%
+sequential_cell                   433,159 um2   42.2%
+timing_repair_buffer              254,676 um2   24.8%
+clock_buffer                       66,224 um2    6.4%
+```
+
+A quarter of the design is timing-repair buffers -- about 19% of all
+55,180 cells exist only to close timing. The chip reaches 111.8 MHz
+with a 17 ns target (60 MHz), so setup slack is 8.06 ns. The resizer
+is spending a quarter of the die to get timing the project does not
+need, and each of those buffers is a net and a via against Metal3.
+
+
 
 `GRT_LAYER_ADJUSTMENTS` was set to `"0.0 0.0 0.0 0.3 0.0"` on the
 theory that giving Metal4 30% more capacity would make the router
