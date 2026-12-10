@@ -76,6 +76,20 @@ WANTED_DENSITY_PCT = 60
 WANTED_MAX_FANOUT = 6
 WANTED_MAX_TRANSITION = 3.0
 
+# The maximum wire length the resizer will leave in one piece. A net
+# longer than this is split into shorter segments joined by a buffer,
+# and each segment is routed independently -- so the net ends up spread
+# over several layers instead of hogging one.
+#
+# Unlimited (0.0) is what put the routing demand on Metal3 and left
+# Metal4 a quarter idle; see docs/FLOW-STATUS.md.
+WANTED_MAX_WIRE_LENGTH = 400
+
+# The same limit for the clock tree. Clock buffers are 66010 um2 of the
+# 1026850 um2 of instance area, and an unroutable clock net fails the
+# whole design.
+WANTED_CLK_MAX_WIRE_LENGTH = 400
+
 
 class MissingDependency(Exception):
     """A tt-support-tools module could not be imported."""
@@ -316,6 +330,36 @@ def main():
             failed = True
         else:
             print(f"PASS  {key} = {got!r}")
+
+    # The wire-length limits are what spread the routing demand over
+    # several layers instead of letting one layer carry it.
+    #
+    # With no limit the router runs a long net straight across the die
+    # on one layer. That is what the measured run did: Metal3 ended at
+    # 103.39% with Metal4 at 75.02% -- a quarter of Metal4 idle -- and
+    # detailed routing then failed with DRT-0218 on three nets whose
+    # global-route guides came out in disconnected fragments.
+    for key, wanted in (
+        ("DESIGN_REPAIR_MAX_WIRE_LENGTH", WANTED_MAX_WIRE_LENGTH),
+        ("CTS_CLK_MAX_WIRE_LENGTH", WANTED_CLK_MAX_WIRE_LENGTH),
+    ):
+        got = merged.get(key)
+        print()
+        print(f"{key}:")
+        print(f"  src/config.json asks for = {ours.get(key)!r}")
+        print(f"  the flow will use         = {got!r}")
+        if got is None:
+            print(f"FAIL  {key} is not set")
+            print("      Unlimited wire length is what concentrates the "
+                  "routing demand")
+            print("      on Metal3. See docs/FLOW-STATUS.md.")
+            failed = True
+        elif got != wanted:
+            print(f"FAIL  {key} is {got!r}, the flow needs {wanted!r}")
+            print("      See docs/FLOW-STATUS.md.")
+            failed = True
+        else:
+            print(f"PASS  {key} survives the merge, and is {got!r}")
 
     return 1 if failed else 0
 

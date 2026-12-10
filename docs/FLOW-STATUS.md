@@ -130,6 +130,8 @@ SYNTH_HIERARCHY_MODE      = flatten
 PL_TARGET_DENSITY_PCT     = 60
 MAX_FANOUT_CONSTRAINT     = 6
 MAX_TRANSITION_CONSTRAINT = 3.0
+DESIGN_REPAIR_MAX_WIRE_LENGTH = 400
+CTS_CLK_MAX_WIRE_LENGTH       = 400
 ```
 
 * **`SYNTH_STRATEGY = AREA 0`** — not the `DELAY 4` that LibreLane
@@ -273,6 +275,116 @@ It survives the merge (tt-support-tools does not set it), and
 `tools/check_config_merge.py` now fails if it is anything other than
 `AREA 0` -- so a LibreLane upgrade that changes the default is caught
 in seconds instead of at detailed routing an hour later.
+
+## The routing failure, measured
+
+With the five settings above, the flow reaches detailed routing and
+fails there. This is the whole routing story, with the numbers taken
+from the run of commit `92342c8`.
+
+### The design fits the die
+
+```
+core area                1208173 um2
+movable instances area    1026847 um2
+utilization                85.0%
+cells                      55180
+nets                       55138
+```
+
+### The router runs out of Metal3, not out of capacity
+
+Global routing finished with congestion (GRT-0115):
+
+```
+Layer         Resource        Demand        Usage (%)    Max H / Max V / Total Congestion
+Metal1               0             0            0.00%             0 /  0 /  0
+Metal2          212597        201136           94.61%             3 /  5 /  2308
+Metal3          261030        269868          103.39%            18 /  2 / 22967
+Metal4          210102        157612           75.02%             4 /  4 /  2048
+Total           683729        628616           91.94%            25 / 11 / 27323
+```
+
+Read that again. Total demand is **8.06% below** total capacity. The
+design does not run out of routing resources. It runs out of capacity
+**on the wrong layer**: Metal3 is 3.39% over, while **a quarter of
+Metal4 sits idle**. Metal4 has 52,490 units of spare capacity that
+the router cannot use, because the demand is on long runs that belong
+to Metal3.
+
+Metal1 is not an alternative. `PDN_RAIL_LAYER` is Metal1, so the power
+rails occupy it, and `RT_MIN_LAYER` correctly stays at Metal2.
+
+### What the router produced, and why detailed routing then failed
+
+Detailed routing failed with:
+
+```
+[ERROR DRT-0218] Guide is not connected to design for net net4456
+[ERROR DRT-0218] Guide is not connected to design for net _15744_
+[ERROR DRT-0218] Guide is not connected to design for net net924
+```
+
+DRT-0218 means the detailed router was given a guide that does not
+connect the net. The guides for exactly those three nets exist, but
+they come out of the global router as **disconnected fragments** rather
+than one path:
+
+```
+net4456   44 guide points in 4 fragments (x near 1224000, 1008000,
+          943200 -- separate islands)
+_15744_   26 guide points in 2 fragments
+net924   112 guide points in 2 fragments
+```
+
+Across all 55,135 guided nets there are no degenerate (zero-length)
+guides, so this is not a truncation bug -- it is the global router
+giving up on three nets because the layer they need is full.
+
+### The fix, and how it was chosen
+
+The lever is OpenROAD's `-max_wire_length`: a net longer than the
+limit is split into shorter segments joined by a buffer, and each
+segment is routed independently, so the net spreads over several
+layers instead of hogging one.
+
+The limit was measured, not guessed:
+
+| limit | nets over it | resizer output | utilization | result |
+|---|---|---|---|---|
+| 0 (unlimited) | -- | 0 buffers | 85.0% | DRT-0218 on 3 nets |
+| 200 um | 1928 | 20741 buffers in 1209 nets | **92.6%** | **DPL-0033** detailed placement failed (overlap, padding) |
+| **400 um** | 424 | -- | ~86-87% | the setting in use |
+
+At 200 um the split was far more aggressive than the net count
+suggested -- 20,741 buffers for 1,209 nets -- and the area cost broke
+detailed placement. At 400 um only 424 nets exceed the limit, which
+keeps the buffer area a fraction of that.
+
+```
+DESIGN_REPAIR_MAX_WIRE_LENGTH = 400
+CTS_CLK_MAX_WIRE_LENGTH       = 400
+```
+
+`tools/check_config_merge.py` fails the build if either is lost in the
+merge.
+
+### One setting that was tried and does nothing
+
+`GRT_LAYER_ADJUSTMENTS` was set to `"0.0 0.0 0.0 0.3 0.0"` on the
+theory that giving Metal4 30% more capacity would make the router
+prefer it. It was applied -- the tool saw it, in the step's `_env.tcl`:
+
+```
+set ::env(GRT_LAYER_ADJUSTMENTS) "0.0 0.0 0.0 0.3 0.0"
+```
+
+and the run came out **byte for byte identical**: same 55,138 nets,
+same 6,423,537 um wirelength, same 558,005 vias, same congestion
+report to two decimals. `set_global_routing_layer_adjustment` biases
+the congestion cost function; it does not change the capacity the
+router is constrained by. It has been removed again rather than left in
+as decoration.
 
 ## The CI run that timed out, and why
 

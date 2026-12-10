@@ -1,47 +1,46 @@
-Revert the untested flow settings; document the local run
+Spread the routing demand over several layers with a wire-length limit
 
-CI run 48351937031 (HEAD 0eacc4a) was killed by GitHub's 6-hour job
-cap while detailed routing was still running. It is the first run to
-reach detailed routing and the first to be killed by the clock instead
-of reporting a result.
+The flow reaches detailed routing and fails there with DRT-0218 on three
+nets. The measured reason (run of 92342c8, full numbers in
+docs/FLOW-STATUS.md):
 
-What that run actually measured contradicts the settings that 0eacc4a
-had introduced:
+  Layer         Resource        Demand        Usage (%)    Congestion
+  Metal1               0             0            0.00%             0
+  Metal2          212597        201136           94.61%          2308
+  Metal3          261030        269868          103.39%         22967
+  Metal4          210102        157612           75.02%          2048
+  Total           683729        628616           91.94%         27323
 
-  SYNTH_HIERARCHY_MODE = deferred_flatten
-      claimed: 28420 cells / 659238 um2 -- smaller, so it fits
-      measured: 742524 um2 chip area, 49491 routed nets -- LARGER
-      global router: 86.38% used, 11863 congested units, Metal3 97.88%
-      detailed routing: 33 repair iterations, never converged
+Total demand is 8.06% BELOW total capacity. The design does not run
+out of routing resources -- it runs out of capacity on the wrong
+layer. Metal3 is 3.39% over while a quarter of Metal4 sits idle,
+because the demand is long runs that belong to Metal3. Metal1 is not
+an alternative: PDN_RAIL_LAYER is Metal1, so the power rails are
+there, and RT_MIN_LAYER correctly stays at Metal2.
 
-  PL_TARGET_DENSITY_PCT = 65
-      never measured; the run that timed out used it and still left
-      11863 congested units
+The three failing nets are exactly the ones the global router could
+not complete: their guides come out as disconnected fragments rather
+than one path.
 
-  MAX_FANOUT_CONSTRAINT / MAX_TRANSITION_CONSTRAINT
-      unset, so the resizer built unbounded trees:
-      RSZ-0035 775 fanout violations, RSZ-0034 600 slew violations
-      over 1383 clock nets (GRT-0019)
+The lever is OpenROAD's -max_wire_length. A net longer than the limit
+is split into shorter segments joined by a buffer, and each segment is
+routed independently, so the net spreads over several layers.
 
-Reverted to the configuration the passing sibling chip
-ttsky26e-pryzm-cordic uses on the same PDK and the same action:
+The limit was measured, not guessed. At 200 um the resizer split 1209
+nets into 20741 buffers, utilization went from 85.0% to 92.6%, and
+detailed placement failed with DPL-0033 (overlap and padding checks).
+At 400 um only 424 nets exceed the limit, which keeps the buffer area
+a fraction of that.
 
-  SYNTH_STRATEGY            = AREA 0
-  SYNTH_HIERARCHY_MODE      = flatten
-  PL_TARGET_DENSITY_PCT     = 60
-  MAX_FANOUT_CONSTRAINT     = 6
-  MAX_TRANSITION_CONSTRAINT = 3.0
+  DESIGN_REPAIR_MAX_WIRE_LENGTH = 400
+  CTS_CLK_MAX_WIRE_LENGTH       = 400
 
-check_config_merge.py now fails the build if any of the five is lost in
-the merge with tt-support-tools' user_config.
+check_config_merge.py fails the build if either is lost in the merge
+with tt-support-tools' user_config.
 
-The workflow gets timeout-minutes: 720, so a slow run reports a real
-result rather than a cancellation that says nothing about the design.
-
-docs/FLOW-STATUS.md is corrected -- the deferred_flatten rationale was
-wrong and is marked as reversed, with the CI numbers that reverse it.
-
-docs/LOCAL-RUN.md records how to run the flow locally the way CI does,
-including the finding that the flow image's native synthesis binary
-deadlocks LibreLane's blackbox step (check_call with an undrained
-pipe) while the CI runner's WASM build does not.
+GRT_LAYER_ADJUSTMENTS was tried as well -- giving Metal4 30% more
+capacity -- and removed again: it was applied to the tool, and the run
+came out byte for byte identical (same 55138 nets, same 6423537 um
+wirelength, same 558005 vias, same congestion report). It biases the
+congestion cost function; it does not change the capacity the router
+is constrained by.
