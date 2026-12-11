@@ -49,3 +49,8 @@ tools/probe_*.sh
 
 # symlink to the vendored tt-support-tools checkout
 tt
+
+# The GPU router job MATERIAL: OpenROAD's global-routing guides and the
+# job built from them. They are run output, 25 MB of guide for one design,
+# and the job is derived from the guide by tools/build_guide_job.py.
+gpu/
