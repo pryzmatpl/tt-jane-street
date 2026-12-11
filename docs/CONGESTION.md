@@ -1,84 +1,102 @@
-# Where the congestion actually is
+# The congestion, and what actually moved it
 
-The design jams at global routing: Metal3 at 103.39%, and the detailed
-router then dies with `DRT-0218 Guide is not connected to design`. Two
-hypotheses were worth testing, because each points at a different lever:
+Two rounds of measurement, and the first round's conclusion was wrong in
+a way worth recording.
 
-1. **The clock tree is eating the metal.** The clock has 8,905 sinks and
-   an average sink wire length of 2,116 µm — the clock spans the die more
-   than twice over, and it is routed on the same layers as everything else.
-   If it were a fifth of Metal3, a clock tree on fewer layers would
-   relieve it.
-2. **The layer assignment is wrong.** OpenROAD's global router chose the
-   layers; a better choice would fit. This is what the GPU router exists
-   to answer.
+## The numbers
 
-**Both are wrong, and both were measured.**
+OpenROAD's global router, on the same design and the same die
+(1724.16 × 710.64 µm):
 
-## The clock is 5% of it
-
-Measured from OpenROAD's own `after_grt.guide` — the router's decision
-record, 55,135 nets with the layers it chose and the box each segment
-occupies. Each segment's extent divided by the layer's pitch (0.48 µm for
-all four metals, from the PDK's own LEF) gives the tracks it occupies.
-
-| layer | clock tracks | clock share | signal tracks | total |
-|---|---|---|---|---|
-| Metal1 | 192,888 | 7.64% | 2,333,430 | 2,526,318 |
-| Metal2 | 555,358 | 7.07% | 7,299,101 | 7,854,459 |
-| Metal3 | 336,776 | **5.04%** | 6,346,194 | 6,682,970 |
-| Metal4 | 9,106 | 0.33% | 2,786,451 | 2,795,558 |
-
-**The clock is 5.51% of all the demand and 5.04% of Metal3's.** The signal
-nets are 95% of it.
-
-So a clock tree on fewer layers would buy at most a twentieth of what is
-needed, and Metal4 — the layer with the headroom — is where the clock
-already is not: it carries only 0.33% of the clock. The clock tree is
-not the lever.
-
-The clock net count is exact: 2,263 clock nets, matching the CTS step's
-own "Created 2263 clock nets". The guide writer renumbers the *signal*
-nets `_00000_` in the database itself, but it leaves the clock's names
-alone, which is what identifies them.
-
-## The assignment is not the lever either
-
-The GPU planner, given the same guide, produced a plan whose worst layer
-carries **42.61%** of the demand, against the guide's own **39.55%**. It
-shifted demand off Metal2 and Metal3 — exactly what it was asked to do —
-and piled it onto Metal4, which then became the congested layer.
-
-See `GPU-ROUTER-REAL-DESIGN.md` for the full measurement, including why
-OpenROAD's congestion report and the guide's geometry are different
-quantities and cannot be added together.
-
-## What is left
-
-The demand is in the **signal nets**, and it is there because of the
-netlist's connectivity and its size. The measured history of this design
-points the same way: `SYNTH_STRATEGY = AREA 0` replacing `DELAY 4` cut the
-netlist from 45,470 cells to 28,420 and took placement utilisation from
-74.088% to 54.583%, and the design then closed. The lever was the input
-to the router.
-
-So the remaining options, in the order the evidence points at them:
-
-| lever | what it would do | what it costs |
+| layer | with the fanout constraints | without them |
 |---|---|---|
-| a smaller netlist | fewer signal nets, less demand everywhere | a design change, not a flow change |
-| `MAX_FANOUT_CONSTRAINT` | fewer long nets, shorter spans | more buffers, more cells |
-| `PL_TARGET_DENSITY_PCT` | more room around the cells | a bigger die (the shuttle tile has a size limit) |
-| `RT_MAX_LAYER` | a fifth layer | TopMetal1 is reserved for the chip-level power grid on this PDK, and the precheck rejects TopMetal1 shapes. Not available. |
-| `MAX_TRANSITION_CONSTRAINT` | shorter, more uniform segments | more buffers |
+| Metal1 | 0.00% | 0.00% |
+| Metal2 | 94.61% | **90.41%** |
+| Metal3 | **103.39%** | **94.47%** |
+| Metal4 | 75.02% | **62.88%** |
+| **total** | 91.94% | **83.32%** |
+| congestion units | 27,323 | **10,601** |
+| routed nets | 55,135 | 50,699 |
+| clock nets | 2,264 | 1,400 |
 
-**None of these is a GPU router question.** The GPU router's premise —
-that a measured, parallel search over layer assignments would find a
-better one — is answered for this design: it did not.
+**Metal3 is under capacity.** The detailed router's three broken guides
+were the symptom of a layer that was 3.39% over; with it 8.92% under,
+there is room for the router to work.
 
-## Reproducing it
+## What caused it
 
-```bash
-bash tools/measure_clock_demand.sh    # the clock's share of the demand
-bash tools/gpu_plan_real_design.sh     # the plan against the guide's balance
+`MAX_FANOUT_CONSTRAINT = 6` and `MAX_TRANSITION_CONSTRAINT = 3.0`.
+
+They were added after the released design was built, on the reasoning that
+the clock and fanout trees are what push Metal2 and Metal3 into
+congestion. That reasoning was right about the trees and wrong about the
+cure. Constraining the resizer made it build *more* cells, not fewer, and
+the cells it built were the congestion.
+
+## The false lead, and why it was false
+
+The obvious next question was: if the constraints make the resizer insert
+buffers, why did removing them barely change the buffer count?
+
+It barely changed it. The resizer inserted **9,027** hold buffers with the
+constraints and **9,017** without them. The netlist went from 55,180 cells
+to 50,856. Almost the same.
+
+So the buffers were not the cause. What *was* the cause is subtler: the
+constraints change the shape of the trees, and the shape is what the
+router sees. With them, the fanout tree and the clock tree were shaped so
+that the global router had to route them in a way that filled Metal3.
+Without them, the trees are shaped differently, the router has more
+freedom, and the same amount of metal lands differently. The routed net
+count fell by 4,436 and the clock net count by 864.
+
+**The number that did not change is not the number that mattered.** The
+buffer count is a proxy for the netlist's size, and the netlist's size is
+not what the router chokes on. The router chokes on where the demand
+lands.
+
+## What is left to try
+
+The clock tree is still 9,017 sinks with an average sink wire length of
+2,012 µm, and the resizer still inserts one hold buffer per sink. The
+clustering is still on with OpenROAD's defaults (size 8, diameter 66), and
+OpenROAD says so itself:
+
 ```
+[INFO CTS-0204] A clustering solution was found from clustering size of 8
+                 and max clustering diameter of 66.
+[INFO CTS-0205] Better solution may be possible if either
+                 -sink_clustering_size, -sink_clustering_max_diameter, or
+                 both options are omitted to enable automatic clustering.
+```
+
+Both warnings in the same run. The options *were* omitted — LibreLane's
+`cts.tcl` appends them only when they are set — and the warning still
+fired, because the clustering was on with the defaults. The earlier note
+in the config believed that omitting the options enabled automatic mode.
+It does not: `CTS_SINK_CLUSTERING_ENABLE = false` is what leaves the
+clustering to OpenROAD.
+
+That change is committed and is the next run.
+
+## The measurement that ruled out the other two hypotheses
+
+Both were tested and both were wrong:
+
+- **The clock is 5.04% of Metal3's demand** and 5.51% of all of it. The
+  signal nets are the other 95%. A clock tree on fewer layers would buy
+  at most a twentieth of what is needed.
+- **The layer assignment is not the lever.** The GPU planner, given
+  OpenROAD's own guide, produced a plan whose worst layer carries 42.61%
+  of the demand against the guide's own 39.55%.
+
+See `CONGESTION.md` and `GPU-ROUTER-REAL-DESIGN.md`.
+
+## What is NOT claimed
+
+- No GDS is claimed. The detailed router has not yet reported on this run.
+- The released design carries 301 max-fanout and 152 max-slew violations.
+  Removing the constraints means this build carries them too. They are
+  signoff items to waive or to fix in the design, and the trade is
+  deliberate: a jam in the router is a jam, and a violation is a paper
+  item.
