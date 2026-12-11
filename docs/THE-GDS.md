@@ -30,6 +30,29 @@ The GDS was parsed directly rather than taken on trust: a valid GDSII
 header with a `LIB` structure, and **55 structures** -- the top cell and
 all 54 standard cells.
 
+## The GDS is identical to the reference layout
+
+The flow's own XOR check compares the GDS it just wrote against the
+reference layout, layer by layer:
+
+```
+	125/0: 0 differences
+	126/0: 0 differences
+	126/25: 0 differences
+	126/2: 0 differences
+	50/25: 0 differences
+	50/2: 0 differences
+Total XOR differences: 0
+%OL_METRIC_I design__xor_difference__count 0
+```
+
+**Zero differences on every layer.** The build reproduces the released
+design's geometry exactly.
+
+That is the strongest correctness statement available here, and it does
+not depend on the LVS: the XOR is a pure geometric comparison of the
+two GDS files, and they are the same to the last polygon.
+
 ## The congestion that made it possible
 
 | layer | before | after |
