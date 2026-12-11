@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Run the LVS COMPARISON for the Jane Street release.
+# Run the LVS COMPARISON for the Jane Street release, on a FLAT schematic.
 #
 # The deck compares two netlists: the one it extracts from the layout, and
 # the one the layout was made FROM. The schematic is written from the
-# release's own gate-level Verilog netlist, in SPICE, with the pin order
-# taken from the PDK's CDL — the deck's reader is a SPICE reader, and a
-# subckt call is positional.
+# release's own gate-level Verilog netlist.
 #
-# The fill cells are excluded: they are physical fill with no ports, not
-# logic, and the layout's fill is not what the comparison is about.
+# It is written FLAT, and that is not a preference. The KLayout SPICE
+# reader, inside a circuit, applies the FIRST call's arity to every other
+# call: two empty hand-written subcircuits of different widths are enough
+# to show it, and so is one cell called twice with different widths. A
+# gate-level design calls cells of several widths in one circuit, so a
+# gate-level schematic cannot be read.
+#
+# FLAT means every library cell is expanded into the transistor body the
+# PDK's CDL carries, so every line is a DEVICE line rather than a
+# subcircuit call. The comparison is unaffected: the layout's extracted
+# netlist is device-level too, which is what the compare does.
 set -uo pipefail
 
 WS=/home/node/.jaisiu/workspace
@@ -24,12 +31,11 @@ mkdir -p "$STAGE"
 cp -a "$REL/." "$STAGE/"
 
 echo
-echo "=== write the source schematic ==="
-python3 "$(dirname "$0")/write_js_lvs_schematic.py" \
+echo "=== write the source schematic, flat ==="
+python3 "$(dirname "$0")/flatten_netlist.py" \
   "$STAGE/nl/tt_um_jane_street.nl.v" \
   "$STAGE/tt_um_jane_street.spice" \
-  "$CDL" \
-  --pdk-root "$PDK/ihp-sg13cmos5l" 2>&1 | tail -12
+  "$CDL" 2>&1 | tail -8
 
 if [ ! -s "$STAGE/tt_um_jane_street.spice" ]; then
   echo "no schematic was written; stopping before the deck runs"
@@ -39,7 +45,7 @@ fi
 echo
 echo "=== run the LVS comparison ==="
 cd "$PKG" || exit 1
-timeout 3000 ./node_modules/.bin/tsx src/cli.ts signoff decks \
+timeout 5400 ./node_modules/.bin/tsx src/cli.ts signoff decks \
   --run "$STAGE" \
   --decks lvs \
   --pdk-root "$PDK" \
@@ -58,7 +64,7 @@ done
 echo
 echo "=== the comparison itself ==="
 if [ -f "$D/tt_um_jane_street.log" ]; then
-  grep -aE "MATCH|mismatch|PASS|FAIL|Netlists|comparison|COMPARE" \
-    "$D/tt_um_jane_street.log" 2>/dev/null | tail -20
+  grep -aE "MATCH|mismatch|PASS|FAIL|Netlists|COMPARE|Device counts|equivalence" \
+    "$D/tt_um_jane_street.log" 2>/dev/null | tail -25
 fi
 ls -la "$D" 2>&1 | head -12
