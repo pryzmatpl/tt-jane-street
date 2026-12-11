@@ -248,6 +248,43 @@ module tb_jane_street;
   // ── the checks ─────────────────────────────────────────────────
   integer errors = 0;
 
+  //
+  // THE SETTLE DELAY
+  //
+  // At the RTL level, the combinational path from a register to an output
+  // is one or two assignments, so a value read in the same delta cycle as
+  // a clock edge is already correct.
+  //
+  // At the GATE level the same path is a chain of real buffers -- hundreds
+  // of them, for a clock net or a reset net -- and the value is NOT
+  // correct in the same delta cycle. A read taken right at the edge sees
+  // the previous cycle's value, or worse, a mixture.
+  //
+  // So the gate-level run needs the read to happen AFTER the combinational
+  // network has propagated. That is what this is for.
+  //
+  // It is deliberately SMALL and it is deliberately the SAME delay in
+  // both cases: the RTL run is unaffected because the RTL's propagation
+  // completes within one delta cycle, and the gate-level run gets enough
+  // time to settle. Making the RTL path slower or the gate path faster
+  // would be two different tests; making the delay a fixed small value
+  // keeps it one test with two implementations.
+  //
+  // The value is a simulation time, not a delta cycle: `#0` would only
+  // drain the current delta queue, and the gate-level network needs real
+  // time to propagate through.
+  localparam real SETTLE = 0.1;
+
+  // Wait for the combinational network to settle, then sample.
+  task settle_and_sample(output [7:0] uo, output [7:0] uio_v, output [7:0] uio_e);
+    begin
+      #(SETTLE);
+      uo    = uo_out;
+      uio_v = uio_out;
+      uio_e = uio_oe;
+    end
+  endtask
+
   task check(input [8*64:1] name, input integer ok);
     begin
       if (ok) begin
@@ -345,7 +382,14 @@ module tb_jane_street;
     rst_n = 1'b1;
     repeat (2) @(posedge clk);
 
-    check("the chip resets to a known state", uo_out[1] == 1'b0);
+    // Sample AFTER the combinational network has settled. At the RTL level
+    // this is a no-op; at the gate level it is the difference between
+    // reading the chip's state and reading the previous cycle's.
+    begin
+      reg [7:0] s_uo, s_uio_v, s_uio_e;
+      settle_and_sample(s_uo, s_uio_v, s_uio_e);
+      check("the chip resets to a known state", s_uo[1] == 1'b0);
+    end
 
     // ── run program A ───────────────────────────────────────────
     $display("running program A");

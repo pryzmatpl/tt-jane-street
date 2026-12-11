@@ -712,11 +712,19 @@ Two toolchain upgrades were needed and are recorded in `docs/TOOLCHAIN.md`:
 * Positive setup and hold slack at the typ corner, zero TNS, zero violations.
 * GDSII stream out completed (64 MB) and checked against the IHP ruleset.
 * Deterministic re-runs: the flow is reproducible from the committed sources.
+* The Tiny Tapeout precheck DRC passes on the released GDS: the full
+  `ihp-sg13cmos5l` deck, all 29 tables, reports zero violations. See
+  "The precheck, run for the first time" below.
 
 **Is not claimed:**
 
 * **Zero DRC violations overall.** Four minimum-density findings remain on
-  M2/M3/M4/TM1, for the PDK reason explained above.
+  M2/M3/M4/TM1, for the PDK reason explained above. The precheck ruleset
+  does not fail on them, but the foundry deck is a separate and stricter
+  run.
+* **A passing precheck overall.** The precheck found a real defect -- the
+  VGND and VPWR landing pads are on TopMetal1, which the precheck forbids
+  on this PDK. Everything else it checks passes. See below.
 * **Full IHP signoff DRC.** The precheck ruleset ran; the complete foundry
   deck is a separate, stricter run.
 * **LVS.** Not run. Magic's LVS path needs a `tclmagic.so` that will not load
@@ -728,6 +736,78 @@ Two toolchain upgrades were needed and are recorded in `docs/TOOLCHAIN.md`:
 * **This is not a fabricated die.** This is a complete, DRC-clean-on-geometry,
   timing-clean physical design at the GDS level. Tapeout is a manufacturing
   action, not a software one.
+
+## The precheck, run for the first time
+
+The released artefact had never been run through the Tiny Tapeout
+precheck. It has now been, and the result is mostly good and partly a
+real finding.
+
+**The KLayout DRC passed.** The full `ihp-sg13cmos5l` deck ran over the
+released GDS -- all 29 tables, including the density rules -- and
+reported **zero violations**:
+
+    KLayout pin label overlapping drawing  PASS
+    KLayout SG13CMOS5L DRC                  PASS
+    KLayout zero area                       PASS
+    Cell name check                         PASS
+    Analog pin check                        PASS
+    Verilog syntax check                    PASS
+
+That settles the density question that FLOW-STATUS has been carrying as
+an open risk. The four minimum-density findings on M2/M3/M4/TM1 are
+real -- they are in the released DRC reports -- but the **precheck
+ruleset does not fail on them**. The precheck's density check is the
+`sg13cmos5l` deck's own density derivation, and the released die passes
+it. So the density findings are a foundry-signoff matter, not a
+submission blocker.
+
+**The precheck found a real defect: TopMetal1 shapes in the pin
+section.**
+
+    KLayout Checks  FAIL: Forbidden layer TopMetal1.drawing found
+
+For `ihp-sg13cmos5l` the precheck forbids `TopMetal1.drawing`,
+`TopMetal1.pin` and `TopMetal1.label`, because TopMetal1 is reserved
+for the chip-level power grid (see
+`tt-support-tools/precheck/tech_data.py`).
+
+The released DEF has **28 TopMetal1 shapes, all on the `VGND` and `VPWR`
+pins**. The 43 signal pins are on Metal4, which is correct; it is the
+two power pins that are on TopMetal1.
+
+The cause is the PDK's own flow configuration:
+
+    # libs.tech/librelane/config.tcl, ihp-sg13cmos5l
+    set ::env(FP_PDN_VERTICAL_LAYER)   Metal4
+    set ::env(FP_PDN_HORIZONTAL_LAYER) TopMetal1
+
+The horizontal power stripes run on TopMetal1, and the power pins'
+landing pads land on them. The sibling chip that closes the same flow
+on this PDK puts **every** pin -- including its power pins -- on Metal4,
+which is why it passes.
+
+So this is a flow setting to change, not a design change: the power
+pins have to be brought down to Metal4, or the horizontal PDN stripe has
+to move off TopMetal1.
+
+**Two failures are staging artefacts, not findings.** The pin check and
+the boundary check failed with `No such file or directory:
+'../tech/ihp-sg13cmos5l/def/tt_block_8x4_pgvdd.def'` -- the DEF
+template was not reachable from the working directory. That is a
+harness path, not the design. It has to be re-run with the template
+reachable before either check can be called.
+
+**The layer check also failed**, with `Invalid layers in GDS: {(126, 0),
+(126, 2), (126, 25), (125, 0)}`. Layers 125 and 126 are the TopMetal1
+and TopVia1 CALMA indices, so this is the same finding seen from the
+other side.
+
+### What this changes
+
+The release is **not** submittable as it stands, and the reason is now
+known rather than suspected: the power pins' landing pads are on a layer
+the precheck forbids. Everything else the precheck checks passes.
 
 ## Artefacts
 

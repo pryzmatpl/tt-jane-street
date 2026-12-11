@@ -89,9 +89,6 @@ that does not:
   a property like "the program counter never leaves the instruction
   memory" could be proved with a SAT solver, and it should be. It is
   not, yet.
-- **There is no gate-level simulation.** The Tiny Tapeout flow
-  recommends it, and it would catch the timing bugs that RTL
-  simulation cannot. The design has not been through it.
 - **There is no coverage report.** A statement of which instructions
   and which branches the tests exercise would be better than nothing.
 - **The host bus is only exercised at the register level.** The nibble
@@ -103,6 +100,88 @@ that does not:
   specifications and checked for assembly and for their shape, but they
   have not been captured on a logic analyser and compared against a
   reference implementation.
+
+## Gate-level simulation
+
+The Tiny Tapeout flow "strongly recommends" gate-level simulation, and
+it is now done -- or rather, it now *runs*, and it has found something.
+
+### What it does
+
+`test/run_gate_level_sim.sh` links the **post-synthesis netlist** -- the
+gate-level database the flow actually produced -- against the IHP
+standard-cell models and their primitives, and runs the **same
+testbench** the RTL test uses. The testbench is reused rather than
+rewritten, deliberately: a gate-level run that checks a different
+property than the RTL run says nothing about the RTL.
+
+The netlist it ran is the released one,
+`release/tt_um_jane_street/nl/tt_um_jane_street.nl.v` -- the flat netlist
+that corresponds to the shipped GDS.
+
+### Two things had to be fixed before it could run at all
+
+Both are in the PDK's cell models, and the PDK is not modified: the
+models are copied to a scratch directory and patched there, at compile
+time, by `test/patch_cell_models_for_sim.py`.
+
+1. **The `notifier` signal.** The cell models declare `reg notifier;` and
+   feed it to the flip-flop primitives as their clock-enable input.
+   Nothing drives it -- it was meant to come from the specify block's
+   timing checks, which Icarus does not implement. An `x` there means
+   the flip-flops never clock at all.
+2. **The `delayed_` signals.** The models route every signal through a
+   `delayed_` copy that the same timing checks are supposed to drive.
+   Those copies are undriven wires, so they are `x`: an `x` on the
+   delayed clock means no clock edge is ever seen, and an `x` on the
+   delayed reset means the primitive's reset input is `x`.
+
+Tying each `delayed_` signal to its undelayed source makes the
+simulation a zero-delay one, which is what a run with no timing
+annotation should be. The patcher fails loudly if it matches nothing,
+so a change in the cell models cannot silently turn it into a no-op.
+
+### What it found
+
+**The RTL and the gate-level netlist disagree.**
+
+With the same stimulus, the same reset sequence and the same reads:
+
+| | `read_active` | `pio_rvalid` | `uo_out` |
+|---|---|---|---|
+| RTL | 0 | 0 | `00000000` |
+| post-synthesis netlist | **1** | 0 | `00000010` |
+
+`read_active` is 1 in the netlist after reset, which drives
+`HOST_RVALID` (`uo_out[1]`) high and fails the reset check.
+
+The mechanism was traced to the cell level. `read_active`'s next-state
+function is implemented by an AND-OR cell:
+
+    _000_ = (read_active AND _047_) OR pio_rvalid
+
+which is the correct RTL function -- `read_active_next = pio_rvalid OR
+(read_active AND NOT done)` -- and `_047_` is the "read_nibble == 3"
+comparison. The `pio_rvalid` term arrives through a **delay gate**
+(`sg13cmos5l_dlygate4sd3_1`), which is the cell the flow inserts to fix
+hold violations, and the delay gate is what breaks the
+`read_active -> net21629 -> _000_ -> net8349 -> read_active` path in
+time rather than in logic.
+
+So the netlist is not obviously wrong, and it is not obviously right.
+What is certain is that the two implementations disagree, and that the
+difference is exactly the kind of thing gate-level simulation exists to
+surface. **It is an open finding, not a closed one**, and it is reported
+as such.
+
+### The honest limit
+
+This is a **functional** gate-level simulation. It checks that the
+post-synthesis netlist computes the same function as the RTL. It does
+**not** check timing: there are no delays and no SDF back-annotation.
+For timing the flow's own STA is the authority, and it has run and
+passed. What this simulation adds is the thing STA cannot see -- whether
+the synthesised netlist is functionally the design.
 
 ## How AI was used
 
