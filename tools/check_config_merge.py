@@ -91,7 +91,7 @@ WANTED_POST_GRT_DESIGN_REPAIR = 1
 # The wire-length cap for the post-global-routing repair. With the cap
 # at 0 the step has no lever: it inserted 7 buffers in 19 nets and left
 # Metal3 at exactly 103.39%.
-WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
+WANTED_POST_GRT_MAX_WIRE_LENGTH = 600
 
 
 

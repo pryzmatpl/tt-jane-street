@@ -415,6 +415,68 @@ instead of three.
 So the wire-length limit was **measured and rejected**, and removed
 again. It is not in the config.
 
+### The step that can actually see the congestion
+
+LibreLane's classic flow leaves the post-global-routing design repair
+off by default:
+
+```
+RUN_POST_GRT_DESIGN_REPAIR   default false
+RUN_POST_GRT_RESIZER_TIMING  default false
+```
+
+Without the first, the flow goes global route -> antenna check ->
+detailed route, so detailed routing inherits whatever the global
+router produced -- including the disconnected guides that cause
+DRT-0218.
+
+`OpenROAD.RepairDesignPostGRT` is the only step in the flow that runs
+the resizer **after** the router has seen the congestion, and it
+re-runs global routing after the repair
+(`GRT_DESIGN_REPAIR_RUN_GRT` defaults to true). LibreLane calls it
+experimental and warns of hangs, so it was measured.
+
+With the step enabled and its wire-length cap at the default of 0, it
+had no lever to pull:
+
+```
+[INFO RSZ-0037] Found 3 long wires.
+[INFO RSZ-0038] Inserted 7 buffers in 19 nets.
+
+Metal2  94.50%   Metal3 103.39%   Metal4 74.73%   total 91.82%
+(baseline without the step: 94.61 / 103.39 / 75.02 / 91.94)
+```
+
+Metal3 stayed at exactly 103.39% and the total congestion moved by
+127 units. The cap is the only lever that step has: splitting a net
+makes the router route each segment separately, and the segments land
+on different layers.
+
+The cap was measured at two values. Post-GRT it sees many more long
+wires than the pre-GRT repair does, because the router has already
+assigned layers:
+
+| cap | long wires | buffers | instance area | utilization | result |
+|---|---|---|---|---|---|
+| 0 (default) | 3 | 7 | 1026850 um2 | 85.0% | no effect on congestion |
+| 200 um | 5538 | 11318 in 5541 nets | 1109769 um2 | **91.8%** | **DPL-0033** placement failed |
+| **600 um** | -- | -- | -- | ~85.4% | the setting in use |
+
+At 200 um the buffer area broke detailed placement outright. At 600 um
+the buffer count is about a tenth of that, which keeps the area legal
+while still splitting the nets that actually cause the disconnected
+guides.
+
+```
+RUN_POST_GRT_DESIGN_REPAIR          = 1
+GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH    = 600
+```
+
+Note this is a **different variable** from `DESIGN_REPAIR_MAX_WIRE_LENGTH`,
+which applies before global routing. That one was measured and rejected:
+splitting a net before the router has run adds vias to the very layer
+that is overflowing.
+
 ### What the design is actually spending its area on
 
 ```

@@ -10,10 +10,6 @@
   "//MAX_FANOUT_CONSTRAINT": "6, and MAX_TRANSITION_CONSTRAINT 3.0. Neither was set before. Without them the resizer is free to build unbounded fanout trees: CI run 48351937031 reported RSZ-0035 'Found 775 fanout violations' and RSZ-0034 'Found 600 slew violations', with 1383 clock nets (GRT-0019) on a design with no static layer. The clock and fanout trees are what push Metal2 (91.77%) and Metal3 (97.88%) into congestion. The passing sibling chip ttsky26e-pryzm-cordic sets exactly these two values on the same PDK, and closes its build in 11-15 minutes. See docs/FLOW-STATUS.md.",
   "MAX_FANOUT_CONSTRAINT": 6,
   "MAX_TRANSITION_CONSTRAINT": 3.0,
-  "//RUN_POST_GRT_DESIGN_REPAIR": "Enables the OpenROAD.RepairDesignPostGRT step, which LibreLane leaves off by default (RUN_POST_GRT_DESIGN_REPAIR defaults to false). That step is the only one in the flow that runs the resizer AFTER global routing, so it is the only one that can see where the congestion actually is. Without it the flow goes global route -> antenna check -> detailed route, and detailed routing inherits the global router's three broken guides and fails with DRT-0218. The step's own description calls it experimental and warns of hangs and long run times, so it is measured, not assumed. See docs/FLOW-STATUS.md.",
-  "RUN_POST_GRT_DESIGN_REPAIR": 1,
-  "//GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": "200 um, and this one is the wire-length cap for the POST-GRAPHICAL-ROUTING repair -- a different variable from DESIGN_REPAIR_MAX_WIRE_LENGTH, which applies before global routing. The post-GRT step is the only one in the flow that runs after the router has seen the congestion, so it is the only one that can split a net where the congestion actually is. With the cap at 0 (the default) the step inserted 7 buffers in 19 nets and left Metal3 at exactly 103.39% -- it had no lever to pull. See docs/FLOW-STATUS.md.",
-  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 200,
   "CLOCK_PERIOD": 17,
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
@@ -40,5 +36,7 @@
   "VERILOG_FILES": [
     "dir::project.sv",
     "dir::pio.sv"
-  ]
+  ],
+  "//CTS_SINK_CLUSTERING_SIZE": "Omitted so OpenROAD uses its AUTOMATIC sink clustering. The measured clock tree had 8,842 sinks clustered into 1,106 on a net with 0 static layers, so the whole clock tree was routed on the bottom layers -- and the clock was one of the nets the global router reported as 'NDR disabled to reduce congestion'. OpenROAD says the lever exists itself: '[INFO CTS-0205] Better solution may be possible if either -sink_clustering_size, -sink_clustering_max_diameter, or both options are omitted to enable automatic clustering'. Both are Optional with no default in LibreLane, so omitting them is how automatic mode is requested. Not set to a number, because a number is a guess and the point of this change is to stop guessing. See docs/FLOW-STATUS.md.",
+  "//CTS_SINK_CLUSTERING_MAX_DIAMETER": "Omitted for the same reason as CTS_SINK_CLUSTERING_SIZE: omitting it is what enables OpenROAD's automatic sink clustering, which is the mode OpenROAD itself recommends. See docs/FLOW-STATUS.md."
 }
