@@ -1,137 +1,167 @@
-# The netlist's wirelength: the real reason the detailed router cannot converge
+# The net spans, the repair's cap, and where the config actually comes from
 
-## The measurement
+## The design's net spans, measured
 
-The global router's guide, `39-openroad-globalrouting/after_grt.guide`,
-holds every net's segments as rectangles with a layer. Read it, and the
-netlist's shape is not what the router is usually blamed for.
+From the global router's own guide (`after_grt.guide`), for the run with
+the clustering off. The DEF says `UNITS DISTANCE MICRONS 1000`, so the
+guide's coordinates are in **nanometres** and every length has to be
+divided by 1000 before it means anything.
 
-**42,807 nets with wire** (the guide's 51,644 routed nets include the
-ones it dropped).
+The length of a net is the distance between the furthest apart points of
+its route -- the bounding-box diagonal.
 
-| percentile | net SPAN (first point to last) | net TOTAL wire |
+| percentile | net span |
+|---|---|
+| p50 | **22.8 µm** |
+| p75 | 42.0 µm |
+| p90 | 122.4 µm |
+| p95 | 287.5 µm |
+| p99 | 473.3 µm |
+| max | 1,462.1 µm |
+
+And how many nets are over a given cap:
+
+| cap | nets over it | share |
 |---|---|---|
-| p50 | **19,440 µm** | **72,929 µm** |
-| p75 | 36,000 µm | 185,477 µm |
-| p90 | 158,400 µm | 631,942 µm |
-| p95 | 259,200 µm | 1,074,666 µm |
-| p99 | 432,000 µm | 1,930,167 µm |
-| max | **1,724,160 µm** | **1,096,139,103 µm** |
+| 100 µm | 5,687 | 11.0% |
+| **200 µm** | **4,213** | **8.2%** |
+| 300 µm | 2,393 | 4.6% |
+| 500 µm | 436 | 0.8% |
+| 1,000 µm | 26 | 0.1% |
 
-The die is about 2.5 mm across. So:
+The die is 1,724.16 × 710.64 µm, so the longest net crosses most of it.
 
-- the **median** net spans 19.4 mm — eight times the die's width — and
-  carries 72.9 mm of wire;
-- **7.6%** of the nets span more than 200,000 µm, which is 200 mm of wire
-  across a 2.5 mm die;
-- the **longest** net carries **1.1 kilometres** of wire.
+### The earlier figure was wrong by a factor of a thousand
 
-And the distribution of how many nets exceed a given span:
+The previous note said the median net spans "19,440 µm" and that the
+repair's cap should be "50,000 µm". Both came from reading the guide's
+nanometres as microns. At a 50,000 µm cap **nothing** is selected --
+every net in this design is under 1,500 µm long -- so the repair would
+have been a no-op, which is exactly what was observed ("inserted 7
+buffers in 19 nets").
 
-| span over | nets | share |
-|---|---|---|
-| 2,000 µm | 42,807 | 100.0% |
-| 20,000 µm | 21,386 | 50.0% |
-| 50,000 µm | 8,746 | 20.4% |
-| 100,000 µm | 5,228 | 12.2% |
-| 200,000 µm | 3,236 | 7.6% |
+**200 µm** is the right cut: it selects the 8.2% long tail, which is
+where the congestion lives, and leaves the other 92% of the design alone.
 
-**Every single net in the design is longer than 2 mm.**
+## The repair's two attempts, and why they were not comparable
 
-## Why this is the answer, and not the clock or the buffers
+**The first** (`d5ed4df`, then reverted by `d339d2f`): cap 200 µm, and
+the fanout constraint still in place. Result: 7 buffers inserted in 19
+nets, and Metal3 left at exactly 103.39% -- the same over-capacity
+number as before. The repair did essentially nothing.
 
-The earlier measurements ruled the other suspects out:
+**The second** (now running): cap 200 µm, the fanout constraint actually
+removed, the post-GRT resizer timing on as well, and the clock
+clustering back on.
 
-- The clock's demand is 5.04% of Metal3's; the signal nets are 95%.
-- The netlist's size is nearly unchanged by the fanout constraints
-  (55,180 cells with, 50,856 without) yet the congestion moved 8.6
-  points.
-- The layer assignment is close to the guide's own (42.61% against
-  39.55%).
+The difference that matters is not the cap -- both were 200 µm. It is
+that the first attempt's `repair_design` ran with `set_max_fanout 10` in
+force, so the resizer could not insert the buffers it wanted without
+violating a constraint that was itself part of the problem.
 
-None of those is the problem. This is. A net whose wire is 72.9 mm long
-and whose terminals are 19.4 mm apart is a net the detailed router must
-rip up and re-route many times over: every attempt to shorten it crosses
-new congestion, and every attempt that succeeds creates a new long net
-somewhere else. With 51,644 such nets, `DRT_OPT_ITERS = 64` is not
-enough, and no setting of it would be.
+## And the constraint was never actually removed
 
-**The router is not slow because of congestion. It is slow because it is
-being asked to route a netlist whose wires are three orders of magnitude
-longer than the die.**
+This is the finding that invalidates an earlier conclusion, so it is
+worth stating plainly.
 
-## And the earlier repair attempt was aimed at the wrong scale
+`MAX_FANOUT_CONSTRAINT` was removed from the config by removing the
+KEY. That does not remove the constraint.
 
-`GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH` was set to **200 µm**. Against this
-distribution, that is a cap below the span of **every net in the
-design** -- the repair fires on 100% of them, or, more precisely, it
-cannot serve as a meaningful cut-off, because there is no net it could
-let through unchanged. The result was that it "inserted 7 buffers in 19
-nets and left Metal3 at exactly 103.39%": the cap did not select the
-worst offenders, it selected essentially nothing usable, and the nets it
-did touch were the short ones.
+The PDK declares it with `pdk=True`:
 
-The cap has to be set against the SPAN distribution, not against a round
-number: something in the 20,000-50,000 µm range would select the worst
-half to a fifth of the nets. Whether the repair then helps depends on
-whether splitting those nets reduces the congestion the detailed router
-is fighting -- and that is testable in one run.
+```python
+Variable(
+    "MAX_FANOUT_CONSTRAINT",
+    int,
+    "The max load that the output ports can drive to be used as a constraint on Synthesis and CTS.",
+    units="cells",
+    deprecated_names=["SYNTH_MAX_FANOUT"],
+    pdk=True,
+)
+```
 
-## What this suggests, beyond the repair
+and the PDK's own config sets it:
 
-A netlist with a 19.4 mm median span is not a netlist that was *routed*
-that way; it is a netlist that was *built* that way. The synthesis
-strategy is `AREA 0` -- area optimisation with no timing closure -- and
-the fanout constraints were removed to let the router breathe. Both of
-those trade wirelength for something else, and the wirelength is what the
-detailed router pays for.
+```
+ihp-sg13cmos5l/libs.tech/librelane/sg13cmos5l_stdcell/config.tcl:59
+    # FIXME: A bit random ... from sky130
+    set ::env(MAX_FANOUT_CONSTRAINT) 10
+```
 
-So the honest ordering of what to try next:
+Every step's `_env.tcl` carried `set ::env(MAX_FANOUT_CONSTRAINT) 10`,
+whatever the project's config said. So **every run so far has had the
+fanout constraint**, and the measurement that "removing it made no
+difference" was measuring nothing.
 
-1. **The post-GRT repair with a cap matched to the span distribution**
-   (20,000-50,000 µm). It is the only step that can see the congestion
-   and split a net where it matters, and it has never been run with a
-   cap that means anything at this scale.
-2. **Synthesis with a wirelength target.** `SYNTH_STRATEGY = AREA 0`
-   with no fanout ceiling produces trees 19 mm long. A delay-driven or
-   wirelength-driven strategy would produce shorter nets, which is what
-   the detailed router actually needs. This is a bigger change and it
-   gives up area, so it is second.
-3. **Reverting the clustering change** (measured regression, commit
-   `6161d7e`), which is free and buys back 1.5 points of Metal3 and 898
-   congestion units.
+### How the precedence works, precisely
 
-## Reproducing the measurement
+`librelane/config/config.py`:
+
+```python
+pdk_env = TclUtils._eval_env_file(seed_config, pdk_config_path)   # PDK's tcl
+full_env = migrate_old_config(TclUtils._eval_env_file(pdk_env, scl_config_path))
+...
+raw.update(kwargs)      # the user's config, last
+```
+
+The PDK's `config.tcl` is evaluated with the seed config as the starting
+environment, so `set ::env(MAX_FANOUT_CONSTRAINT) 10` overwrites
+whatever was there. The **user's** config is applied afterwards, by
+`raw.update(kwargs)` -- so the user's value wins.
+
+Which means the key has to be **present** with the value the user wants.
+Omitting it leaves the PDK's 10 in place.
+
+### The value that removes it
+
+`base.sdc` calls it unconditionally:
+
+```tcl
+set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]
+```
+
+so `null` would serialise to an empty Tcl value and break the SDC.
+**`0`** is OpenROAD's "no limit" for `set_max_fanout`, and it is what
+the config now carries.
+
+## Where the config comes from, and why hand-editing the merged file is pointless
+
+`tt-support-tools/project.py`:
+
+```python
+def create_merged_config(self):
+    config = read_config("src/config")
+    user_config = read_config("src/user_config")
+    write_config(override_config(config, user_config), "src/config_merged")
+```
+
+and `override_config` ends in `config.update(overrides)` -- so
+`src/user_config.json` wins over `src/config.json`.
+
+And `src/user_config.json` is **regenerated** by the runner on every
+run:
 
 ```bash
-# On the host, after the global routing step:
-python3 - <<'PY'
-import re
-path = "runs/wokwi/39-openroad-globalrouting/after_grt.guide"
-row = re.compile(r"^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\w+)$")
-nets, name = {}, None
-for line in open(path, errors="replace"):
-    s = line.strip()
-    if not s or s in ("(", ")"):
-        continue
-    m = row.match(s)
-    if m:
-        if name is not None:
-            nets[name].append((int(m[1]), int(m[2]), int(m[3]), int(m[4]), m[5]))
-        continue
-    if re.match(r"^[A-Za-z_][\w\[\]$]*$", s):
-        name = s
-        nets.setdefault(name, [])
-spans = []
-for n, segs in nets.items():
-    if not segs:
-        continue
-    xs = [c for s in segs for c in (s[0], s[2])]
-    ys = [c for s in segs for c in (s[1], s[3])]
-    spans.append(max(max(xs) - min(xs), max(ys) - min(ys)))
-spans.sort()
-print("nets:", len(spans))
-for p in (50, 90, 99, 100):
-    print(f"  span p{p}: {spans[min(len(spans)-1, int(len(spans)*p/100))]:.0f} um")
-PY
+rm -f src/user_config.json src/config_merged.json
+python3 tt-support-tools/tt_tool.py --create-user-config --pdk ihp-sg13cmos5l
 ```
+
+So `src/config_merged.json` is a build artefact, and any value that is
+not in `src/config.json` -- or in the TT tech map that
+`librelane_user_config()` builds `user_config.json` from -- is lost.
+
+**The config that counts is `src/config.json`.**
+
+## What is now running
+
+| variable | value | why |
+|---|---|---|
+| `MAX_FANOUT_CONSTRAINT` | `0` | the PDK's 10 is overridden; zero is "no limit" |
+| `MAX_TRANSITION_CONSTRAINT` | `null` | the PDK does not set it |
+| `CTS_SINK_CLUSTERING_ENABLE` | `true` | automatic clustering measured 1.5 points worse on Metal3 |
+| `RUN_POST_GRT_DESIGN_REPAIR` | `true` | the only step that can see where the congestion is |
+| `GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH` | `200` | the measured 8.2% long tail |
+| `RUN_POST_GRT_RESIZER_TIMING` | `true` | the resizer after global routing, where the parasitics are known |
+
+Verified in the generated `src/config_merged.json` before the flow
+started.
