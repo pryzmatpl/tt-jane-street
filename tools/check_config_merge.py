@@ -73,8 +73,31 @@ WANTED_DENSITY_PCT = 60
 # buffer explosion that fill Metal2 and Metal3. Without them CI run
 # 48351937031 reported 775 fanout violations and 600 slew violations
 # over 1383 clock nets.
-WANTED_MAX_FANOUT = 6
-WANTED_MAX_TRANSITION = 3.0
+# THE PDK'S OWN VALUES.
+#
+# The fanout limit is 10 because ihp-sg13cmos5l/libs.tech/librelane/
+# sg13cmos5l_stdcell/config.tcl:59 sets it to 10, and because a
+# TIGHTER limit changes the shape of the fanout and clock trees, and
+# the shape is what the router sees: at 6, Metal3 came out at 98.98% of
+# capacity with 16,660 congestion units and the detailed router did
+# not finish. See docs/CONGESTION.md.
+#
+# It is NOT 0, either: 0 reaches the SDC as "set_max_fanout 0.0000",
+# a limit nothing can meet, and every net is then counted as a
+# violation.
+WANTED_MAX_FANOUT = 10
+#
+# MAX_TRANSITION_CONSTRAINT is NOT WANTED AT ALL.
+#
+# base.sdc puts a transition limit in the SDC if the key EXISTS, so
+# the key being present with the value null is NOT the same as
+# absent. The released build's resolved SDC has "set_max_fanout
+# 10.0000" in it and NO set_max_transition line at all -- and the
+# released build is the one that routed.
+#
+# So the guard checks that the key is ABSENT, not that it has a
+# particular value.
+WANTED_MAX_TRANSITION = None
 
 # The resizer design repair after global routing. LibreLane leaves it
 # off by default (RUN_POST_GRT_DESIGN_REPAIR defaults to false), and
@@ -416,10 +439,17 @@ def main():
             print(f"PASS  PL_TARGET_DENSITY_PCT survives the merge, and is "
                   f"{WANTED_DENSITY_PCT!r}")
 
-    # The fanout and transition limits bound the clock tree and the
-    # buffer explosion. Without them the resizer builds unbounded trees:
-    # CI run 48351937031 reported 775 fanout and 600 slew violations
-    # across 1383 clock nets.
+    # The fanout limit has to be REAL, and it has to be the PDK's own.
+    #
+    # Real, because 0 reaches the SDC as "set_max_fanout 0.0000" --
+    # a limit nothing can meet -- and every net is then counted as a
+    # violation.
+    #
+    # The PDK's own 10, because a TIGHTER limit changes the shape of
+    # the fanout and clock trees, and the shape is what the router
+    # sees. Measured: at 6, Metal3 came out at 98.98% of capacity with
+    # 16,660 congestion units and the detailed router did not finish.
+    # See docs/CONGESTION.md.
     for key, wanted in (("MAX_FANOUT_CONSTRAINT", WANTED_MAX_FANOUT),
                         ("MAX_TRANSITION_CONSTRAINT", WANTED_MAX_TRANSITION),
                         ("RUN_POST_GRT_DESIGN_REPAIR",
@@ -435,6 +465,23 @@ def main():
     # BOTTOM_MARGIN_MULT is deliberately left at LibreLane's default; it
     # is checked separately because it is not set in src/config.json.
         got = merged.get(key)
+        if wanted is None:
+            # The key must be ABSENT. base.sdc puts a limit in the SDC
+            # if the key EXISTS, so "present with the value null" is
+            # not the same as absent -- and the released build's SDC
+            # has no transition limit in it at all.
+            if key in merged:
+                print()
+                print(f"FAIL  {key} is set to {merged[key]!r}, it must be "
+                      "ABSENT")
+                print("      base.sdc puts a transition limit in the SDC "
+                      "if the key exists, and the released build's SDC "
+                      "has none.")
+                print("      See docs/CONGESTION.md.")
+                failed = True
+            else:
+                print(f"PASS  {key} is absent, as the released build had it")
+            continue
         if got is None:
             print()
             print(f"FAIL  {key} is not set")
