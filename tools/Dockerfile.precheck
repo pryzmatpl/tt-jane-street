@@ -32,7 +32,16 @@
 #
 #   docker build -f tools/Dockerfile.precheck -t tt-precheck:local .
 #   bash tools/run_precheck.sh
-FROM ghcr.io/librelane/librelane:3.1.0rc1
+# The base is the CI-replica image, not the flow image, because the
+# precheck's Verilog syntax check runs yowasp-yosys and the flow image
+# does not have it:
+#
+#   ERROR  Verilog syntax check
+#   Fail: [Errno 2] No such file or directory: 'yowasp-yosys'
+#
+# The CI-replica image is the one the CI's own flow runs in, so it has
+# the same tools the precheck will see.
+FROM tt-ci-repro:full
 
 # pip is not in the nix python, so it is fetched with get-pip.py into a
 # writable location, and the packages go into --target rather than into
@@ -41,6 +50,19 @@ RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://boots
     && python3 /tmp/get-pip.py --target /opt/pip \
     && PYTHONPATH=/opt/pip python3 -m pip install --no-cache-dir --target /opt/precheck-python gdstk numpy \
     && rm -rf /opt/pip /tmp/get-pip.py
+
+# The zlib the gdstk extension module links against is in the nix
+# store but not on the loader's path.
+RUN ZLIB_LIB="$(ls -d /nix/store/*-zlib-[0-9]*/lib 2>/dev/null | head -1)" \
+    && STDCXX_LIB="$(ls -d /nix/store/*-gfortran-*-lib/lib 2>/dev/null | head -1)" \
+    && GCC_LIB="$(ls -d /nix/store/*-gcc-*-libgcc/lib 2>/dev/null | head -1)" \
+    && test -n "$ZLIB_LIB" && test -n "$STDCXX_LIB" && test -n "$GCC_LIB" \
+    && mkdir -p /opt/precheck-lib \
+    && cp -a "$ZLIB_LIB"/libz.so* /opt/precheck-lib/ \
+    && cp -a "$STDCXX_LIB"/libstdc++.so* /opt/precheck-lib/ \
+    && cp -a "$GCC_LIB"/libgcc_s.so* /opt/precheck-lib/
+
+ENV LD_LIBRARY_PATH=/opt/precheck-lib
 
 ENV PYTHONPATH=/opt/precheck-python
 
@@ -52,19 +74,4 @@ ENV PYTHONPATH=/opt/precheck-python
 # store path, because that path is a hash: it changes whenever the
 # image's nixpkgs pin moves, and an image that fails to build because
 # a hash moved is an image that stops working for no reason.
-RUN ZLIB_LIB="$(ls -d /nix/store/*-zlib-[0-9]*/lib 2>/dev/null | head -1)" \
-    && STDCXX_LIB="$(ls -d /nix/store/*-gfortran-*-lib/lib 2>/dev/null | head -1)" \
-    && GCC_LIB="$(ls -d /nix/store/*-gcc-*-libgcc/lib 2>/dev/null | head -1)" \
-    && test -n "$ZLIB_LIB" && test -n "$STDCXX_LIB" && test -n "$GCC_LIB" \
-    && echo "zlib    $ZLIB_LIB" \
-    && echo "stdc++  $STDCXX_LIB" \
-    && echo "gcc     $GCC_LIB" \
-    && mkdir -p /opt/precheck-lib \
-    && cp -a "$ZLIB_LIB"/libz.so* /opt/precheck-lib/ \
-    && cp -a "$STDCXX_LIB"/libstdc++.so* /opt/precheck-lib/ \
-    && cp -a "$GCC_LIB"/libgcc_s.so* /opt/precheck-lib/ \
-    && ls -la /opt/precheck-lib/
-
-ENV LD_LIBRARY_PATH=/opt/precheck-lib
-
 RUN python3 -c "import gdstk, klayout, numpy; print('gdstk', gdstk.__version__, '| klayout', klayout.__version__, '| numpy', numpy.__version__)"
