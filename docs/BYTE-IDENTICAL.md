@@ -84,6 +84,16 @@ and the flow's own XOR against the reference layout reported
 |---|---|
 | **LVS** | the comparison cannot match a transistor-only schematic (109,740 devices) against a layout that also contains resistors, capacitors and taps (672,575 devices). The release never claimed LVS either -- it ships Verilog and no SPICE. See `docs/LVS-VERDICT.md`. |
 | **max-fanout signoff** | 301 violations, a synthesis-stage electrical guideline |
+
+
+**Corrected 2026-12-26.** The 301 max-fanout violations quoted here are the
+**released** build's (`v1.0-tapeout`), which held `set_max_fanout 10.0000`.
+The build that failed CI run 48857041916 held `MAX_FANOUT_CONSTRAINT 0`,
+which reaches the SDC as `set_max_fanout 0.0000` -- a limit nothing can meet
+-- and its `metrics.json` reports **53,104** fanout violations, not 301.
+`set_max_fanout 0` is not "no limit"; it is a limit of zero. The current
+configuration restores a real limit. See `docs/FINDINGS-2026-12-26.md`,
+Finding 2.
 | **slew** | 152 violations |
 | **full IHP foundry DRC** | the flow's magic-drc step was killed before it wrote a report; a separate run of the foundry deck on the filled GDS is in its connectivity-derivation phase |
 

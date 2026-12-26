@@ -99,3 +99,9 @@ lever.
 - The fanout and slew violations are back: this build carries 301
   max-fanout and 152 max-slew violations, as the released design does.
   They are signoff items, and the trade is deliberate.
+
+  **Corrected 2026-12-26:** the 301 figure is the RELEASED build's. The
+  build that failed CI run 48857041916 carried `MAX_FANOUT_CONSTRAINT 0`,
+  which reaches the SDC as `set_max_fanout 0.0000` -- a limit nothing can
+  meet -- and its metrics report **53,104** fanout violations. See
+  `docs/FINDINGS-2026-12-26.md`, Finding 2.

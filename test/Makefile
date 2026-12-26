@@ -68,6 +68,11 @@ test-rtl:
 
 TOOLS_REF ?= /tmp/tt-support-tools
 
+# The PDK root, for the check that computes the precheck's power-pin
+# geometry rule from the PDK's own site dimensions. On the CI runner the
+# PDK is at /home/runner/pdk; locally it is wherever the cache is.
+PDK_ROOT ?= /home/runner/pdk
+
 test-flow-config:
 	@$(PYTHON) $(ROOT)/tools/check_tools_ref.py
 	@if [ -f "$(TOOLS_REF)/tech.py" ]; then \
@@ -75,6 +80,8 @@ test-flow-config:
 	else \
 	    echo "SKIP  the merge check (no tt-support-tools at $(TOOLS_REF))"; \
 	fi
+	@$(PYTHON) $(ROOT)/tools/check_power_pins.py --pdk-root "$(PDK_ROOT)" || \
+	    (echo "FAIL  the power pins do not clear the precheck's 10 um die-edge rule"; exit 1)
 
 # ── the cocotb test ────────────────────────────────────────────────
 #

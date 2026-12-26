@@ -82,7 +82,7 @@ covers every baud rate a serial protocol uses.
 Which pins the engine drives, and to what level, is **not** in the
 instruction word. It is a second word, fetched at the next slot.
 
-That is because the side-set needs one bit per pin. With fifteen
+That is because the side-set needs one bit per pin. With fourteen
 protocol pins the mask is fifteen bits, and the side-set value is one
 bit per pin as well — thirty bits, which does not fit in an instruction
 word that also has to carry a sixteen-bit delay.
@@ -152,16 +152,16 @@ is" means.
 
 ## The pin map
 
-Fifteen protocol pins, in one flat vector, so a program's pin index is
+Fourteen protocol pins, in one flat vector, so a program's pin index is
 a plain number.
 
 | Range | Pins | What they are |
 |---|---|---|
-| 0–4 | `uio[4:0]` | the bidirectional protocol bus — drive and sample |
-| 5–8 | `ui[7:4]` | the sampled-only protocol inputs |
-| 9–14 | `uo[7:2]` | the driven-only protocol outputs |
+| 0–3 | `uio[3:0]` | the bidirectional protocol bus — drive and sample |
+| 4–7 | `ui[7:4]` | the sampled-only protocol inputs |
+| 8–13 | `uo[7:2]` | the driven-only protocol outputs |
 
-The bidirectional pins come first, so the first five pin numbers — the
+The bidirectional pins come first, so the first four pin numbers — the
 ones a one-wire protocol would use — are the ones that can both drive
 and sample.
 

@@ -28,17 +28,40 @@ jobs:
       # It needs a tt-support-tools checkout to read the tech table
       # from -- upstream, unmodified, because that is what the GDS
       # build uses.
+      # PINNED TO A COMMIT SHA, for the same reason the GDS workflow
+      # pins it: this checkout is what tools/check_config_merge.py reads
+      # the tech table from, and 'main' moves.
+      #
+      # This is the commit whose tech.py says project_top_metal_layer =
+      # "Metal4" for ihp-sg13cmos5l. On this PDK TopMetal1 is reserved
+      # for the chip-level power grid and the precheck rejects it, so a
+      # different commit could silently change the routing layer.
       - name: Checkout tt-support-tools
         uses: actions/checkout@v7
         with:
           repository: TinyTapeout/tt-support-tools
+          ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
           path: tt-support-tools
+
+      # The power-pin geometry guard reads the PDK's own SITE definition
+      # and computes the inset that the precheck's 10 um die-edge rule
+      # applies to. It needs the real PDK, and the SAME version the
+      # precheck action installs, so the number it computes is the
+      # number the precheck will check.
+      #
+      # This is the version the precheck action pins for ihp-sg13cmos5l.
+      - name: Install the IHP sg13cmos5l PDK
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: 'e73adb4045731ddec21634146d536380057f6a26'
+          pdk_root: /home/runner/pdk
 
       - name: Run tests
         run: |
           cd test
           make clean
-          make TOOLS_REF=../tt-support-tools
+          make TOOLS_REF=../tt-support-tools PDK_ROOT=/home/runner/pdk
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 

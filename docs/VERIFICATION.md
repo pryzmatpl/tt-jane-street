@@ -29,7 +29,7 @@ one baud rate and not another:
 | What is checked | Why it matters |
 |---|---|
 | the delay field reaches 6250 | 9600 baud at 60 MHz needs 6250 cycles per bit; a narrower field cannot express a UART bit period |
-| the side-set mask reaches bit 14 | one bit per pin for fifteen pins; a narrower mask silently drives the wrong pin |
+| the side-set mask reaches bit 14 | one bit per pin for fourteen pins; a narrower mask silently drives the wrong pin |
 | the side-set value reaches bit 14 | the same, for the level |
 | the opcode is one-hot | the decoder is literal comparisons, not a priority encoder |
 | the opcodes do not collide | two operations sharing an opcode would be a silent misdecode |
@@ -203,7 +203,7 @@ than by inspection:
    delay, which in turn forced the auxiliary-word design, because the
    side-set mask and value no longer fit alongside it.
 
-2. **The side-set mask was too narrow.** Six bits against fifteen
+2. **The side-set mask was too narrow.** Six bits against fourteen
    protocol pins. A program naming pin 7 would have driven the wrong
    pin, silently — the kind of bug that looks like a protocol bug and
    gets debugged as one.

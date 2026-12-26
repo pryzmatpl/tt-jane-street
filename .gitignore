@@ -54,3 +54,15 @@ tt
 # job built from them. They are run output, 25 MB of guide for one design,
 # and the job is derived from the guide by tools/build_guide_job.py.
 gpu/
+
+# One-off probe scripts used to diagnose the GPU router experiments.
+# The findings they produced are in docs/GPU-ROUTER-REAL-DESIGN.md.
+tools/build_gpu_router.sh
+tools/debug_gpu_router.sh
+tools/gpu_plan_from_guides.sh
+tools/run_gpu_router.sh
+tools/sync_gpu_router.sh
+tools/verify_gpu_router_image.sh
+
+# A commit-message scratch file, accidentally tracked in d5ed4df.
+.commitmsg.txt

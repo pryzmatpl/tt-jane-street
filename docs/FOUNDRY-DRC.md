@@ -101,6 +101,16 @@ wrapper, and it is the stricter of the two.
 | timing | **closed** | setup/hold clean, +5.042 ns / +0.132 ns |
 | **LVS** | **NOT claimed** | the comparison cannot match a transistor-only schematic (109,740 devices) against a layout that also holds resistors, capacitors and taps (672,575). The release never claimed it either -- it ships Verilog, no SPICE. See `docs/LVS-VERDICT.md`. |
 | **max-fanout signoff** | **NOT claimed** | 301 violations; a synthesis-stage electrical guideline, not a DRC rule |
+
+
+**Corrected 2026-12-26.** The 301 max-fanout violations quoted here are the
+**released** build's (`v1.0-tapeout`), which held `set_max_fanout 10.0000`.
+The build that failed CI run 48857041916 held `MAX_FANOUT_CONSTRAINT 0`,
+which reaches the SDC as `set_max_fanout 0.0000` -- a limit nothing can meet
+-- and its `metrics.json` reports **53,104** fanout violations, not 301.
+`set_max_fanout 0` is not "no limit"; it is a limit of zero. The current
+configuration restores a real limit. See `docs/FINDINGS-2026-12-26.md`,
+Finding 2.
 | **slew** | **NOT claimed** | 152 violations |
 
 **Everything that can be checked on this die by a geometry or electrical

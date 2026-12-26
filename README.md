@@ -25,7 +25,7 @@ That is the whole idea, and it is what the competition asked for:
 | Tiles | 8x4 |
 | Die | 1724 × 711 µm (1.225 mm²) |
 | Top module | `tt_um_jane_street` |
-| Protocol pins | 15 (5 bidirectional, 4 sampled, 6 driven) |
+| Protocol pins | 14 (4 bidirectional, 4 sampled, 6 driven) |
 | Host pins | the remaining 9 (write strobe, address, data, ack) |
 | Engines | 4, each with a 64-word instruction memory |
 | Instructions | 9 operations, a 32-bit word |
@@ -34,7 +34,8 @@ The full description is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Tapeout status
 
-The physical design closes. Measured from the final run:
+The physical design closes. Measured from the **released** run
+(`v1.0-tapeout`):
 
 | check | result |
 |---|---|
@@ -44,12 +45,87 @@ The physical design closes. Measured from the final run:
 | KLayout DRC | 29 rule tables; every geometry rule clean |
 | Power | 40.96 mW |
 | GDSII | 64 MB, streamed out |
+| **Tiny Tapeout precheck** | **not yet run on this repository — see below** |
 
 Four minimum-*density* findings remain on Metal2/3/4 and TopMetal1, because
 the IHP PDK ships only Metal1 fill cells — there is nothing to place on the
 higher layers. That is a PDK limitation, not a design defect, and it is
 recorded rather than hidden. The full picture, including what is **not**
 claimed, is in [docs/FLOW-STATUS.md](docs/FLOW-STATUS.md).
+
+### The precheck has never run on this repository, and it will fail
+
+**This is stated here because the competition's submission bar is "a
+link to your public repository with your RTL, tests and a passing
+GDS/precheck" — and the precheck has not been run on this repository at
+all.** The `gds` job failed, and `precheck`, `gl_test` and `viewer` all
+`needs: gds`, so all three were skipped.
+
+Reading the precheck's own rules against the released artefacts found
+**five** blockers. Four are config, and are fixed. One is not:
+
+| # | blocker | status |
+|---|---|---|
+| 1 | the LEF has `RECT  ` with two spaces, and the precheck's regex wants one — **all 146 RECT lines fail to parse** | **open** |
+| 2 | TopMetal1 geometry in the top cell (737 shapes), which the precheck forbids on this PDK | fixed: `FP_PDN_MULTILAYER = 0` |
+| 3a | the power pins are 1.00 µm wide; the precheck requires 2.1 µm | fixed: `PDN_VWIDTH = 2.1` |
+| 3b | the power pins sat 13.01 µm from the die edge; the precheck's limit is 10 µm | fixed: margins back to 1/1/6/6 |
+| 4 | the LEF has no `ORIGIN` line, which the precheck's parser requires | **open** |
+
+Blockers 1 and 4 are the same problem: **the LEF is written by Magic,
+and Magic's LEF is not the LEF the precheck parses.** It is not a
+config key — it is which step wrote the file. The sibling chip
+`pryzmatpl/ttsky26e-pryzm-cordic` passes the same precheck with a LEF
+that has an `ORIGIN` line, single-space `RECT` lines and no `VIARULE`
+statements, which is OpenROAD's writer, not Magic's.
+
+The full analysis, the measurements, and the three ways to close the
+remaining pair are in
+[docs/PRECHECK-BLOCKERS.md](docs/PRECHECK-BLOCKERS.md).
+
+### The CI build after the release, and what was wrong with it
+
+The CI build that followed the release **failed**, and the reason was
+measured rather than guessed:
+[CI run 48857041916](https://github.com/pryzmatpl/tt-jane-street/actions/runs/48857041916)
+died at the very last gate with **17 setup violations at the slow corner**
+(`nom_slow_1p08V_125C`, worst −1.3487 ns, fmax 54.50 MHz against the
+58.8 MHz the design asks for). Every other gate in that run passed,
+including LVS ("Circuits match uniquely.").
+
+Three things were wrong, and all three are fixed in `src/config.json`:
+
+1. **The resizer repaired the wrong corner.** It reported *"No setup
+   violations found"* because it works on `DEFAULT_CORNER`
+   (`nom_typ_1p20V_25C`), where this design has +5.34 ns of slack and so
+   nothing to repair. The slow corner is 6.7 ns worse and was never looked
+   at. `RSZ_CORNERS` now names the slow corner.
+2. **`MAX_FANOUT_CONSTRAINT 0` was read as "no limit"; it is not.** It
+   reaches the SDC as `set_max_fanout 0.0000` — a limit nothing can meet —
+   so every net is counted as a violation (53,104 of them), and the
+   resizer is left free to build the very long nets that made the slow
+   path miss. A real limit is back.
+3. **The power grid used TopMetal1**, which the Tiny Tapeout precheck
+   *forbids* on this PDK, because it is reserved for the chip-level grid
+   that runs over all the tiles. The released GDS carries 739 TopMetal1
+   shapes and would fail the precheck's forbidden-layer check. The grid is
+   now single-layer on Metal4.
+
+The measurements behind each of these, and what is still to be verified by
+a flow run, are in [docs/FINDINGS-2026-12-26.md](docs/FINDINGS-2026-12-26.md).
+The CI job's own log is analysed in
+[docs/CI-FAILURE-48857041916.md](docs/CI-FAILURE-48857041916.md).
+
+### Everything that moves is pinned
+
+The CI's baseline used to move under it. The `ttihp27a` action tag was
+**moved** on 2026-12-23, from the commit that produced every artefact
+measured in `docs/` to one that installs LibreLane 3.1.0 instead of
+3.1.0rc1 — and `tt-support-tools`' `main` moved with it, changing the
+precheck's rules. Both are now pinned to commit SHAs, and the CI has a
+step that fails with the **number** when the slow corner misses, rather
+than leaving it to the flow's own deferred-error gate at the end of a
+three-and-a-half hour run.
 
 The artefact set (GDS, DEF, LEF, ODB, netlists, SDF/LIB at three corners,
 SPEF, metrics) is published on the Releases page. The GDS is 64 MB, too
@@ -148,8 +224,8 @@ rate a serial protocol uses.
 
 **The side-set has one bit per pin.** Which pins an engine drives, and
 to what level, is a separate 32-bit word fetched alongside the
-instruction. It has to be: fifteen pins need fifteen mask bits and
-fifteen value bits, and that does not fit in an instruction word that
+instruction. It has to be: fourteen pins need fourteen mask bits and
+fourteen value bits, and that does not fit in an instruction word that
 also has to carry a sixteen-bit delay.
 
 Both of these were found by a test failing, and both are described in

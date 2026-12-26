@@ -147,8 +147,10 @@ CTS_CLK_MAX_WIRE_LENGTH       = 400
   `deferred_flatten` produces a **larger** netlist, not a smaller one.
   See "SYNTH_HIERARCHY_MODE -- REVERSED" below.
 * **`PL_TARGET_DENSITY_PCT = 60`** — the LibreLane default, and what
-  the passing sibling chip `ttsky26e-pryzm-cordic` uses on this PDK. It
-  was 65 until commit `0eacc4a`, on a claim that was never measured.
+  the passing sibling chip `ttsky26e-pryzm-cordic` uses (on sky130A, not
+  on this PDK). It was 65 until commit `0eacc4a`, on a claim that was
+  never measured: CI run 48351937031 still reported 11,863 congested
+  units at 65.
 * **`MAX_FANOUT_CONSTRAINT = 6` and `MAX_TRANSITION_CONSTRAINT = 3.0`**
   — these bound the clock tree and the buffer explosion. They were
   unset until now; without them the resizer built unbounded trees
@@ -617,13 +619,13 @@ Both are reverted, and two that were missing entirely are added.
 
 | setting | was | now | why |
 |---|---|---|---|
-| `PL_TARGET_DENSITY_PCT` | 65 | **60** | 65 was an untested claim; 60 is the LibreLane default and what the passing sibling chip `ttsky26e-pryzm-cordic` uses on this PDK |
+| `PL_TARGET_DENSITY_PCT` | 65 | **60** | 65 was an untested claim; 60 is the LibreLane default and what the passing sibling chip `ttsky26e-pryzm-cordic` uses |
 | `MAX_FANOUT_CONSTRAINT` | *unset* | **6** | unset let the resizer build an unbounded fanout tree: CI reported `RSZ-0035: Found 775 fanout violations` over 1,383 clock nets (`GRT-0019`) |
 | `MAX_TRANSITION_CONSTRAINT` | *unset* | **3.0** | unset let the resizer build an unbounded slew tree: CI reported `RSZ-0034: Found 600 slew violations` |
 
 The passing sibling chip `pryzmatpl/ttsky26e-pryzm-cordic` closes the
-same `gds.yaml` workflow, on the same action, on the same PDK, in
-**11-15 minutes**, with exactly these settings:
+same `gds.yaml` workflow, on the same action, in **11-15 minutes**, with
+exactly these settings:
 
 ```
 SYNTH_STRATEGY            = AREA 0
@@ -634,6 +636,16 @@ MAX_TRANSITION_CONSTRAINT = 3.0
 ```
 
 That is the configuration this design now uses.
+
+**Corrected 2026-12-26: that chip is on sky130A, not on this PDK.**
+Its LEF is written with `met4` layers and its die is 2x2 tiles; this
+design's is `Metal4` on 8x4 tiles of `ihp-sg13cmos5l`. The settings
+above still transfer — they are the same flow's settings — but the
+PDK-specific numbers do not, and two of them were copied here by
+mistake. See `docs/PRECHECK-BLOCKERS.md`, blocker 3b: the sibling's
+`BOTTOM_MARGIN_MULT`/`TOP_MARGIN_MULT` of 3 is 3 x 2.66 = 7.98 um on
+sky130A's site height, inside the precheck's 10 um rule, and 3 x 3.78 =
+11.34 um on this PDK's site height, outside it.
 
 ### The remaining net
 

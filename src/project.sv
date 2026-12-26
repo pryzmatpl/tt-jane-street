@@ -23,7 +23,7 @@
 //
 //   The split here is:
 //
-//     uio[7:0]   8 bidirectional pins. uio[4:0] are the protocol bus --
+//     uio[7:0]   8 bidirectional pins. uio[3:0] are the protocol bus --
 //                the engine bank drives them and samples them. uio[7:4]
 //                carry the host program-loading bus.
 //     ui[7:0]    8 inputs. ui[3:0] are the host bus (write strobe and
@@ -127,7 +127,7 @@ module tt_um_jane_street (
 
   // ── the pin map ────────────────────────────────────────────────
   //
-  // 15 protocol pins, in one flat vector, so the engine's PIN index is
+  // 14 protocol pins, in one flat vector, so the engine's PIN index is
   // a plain 5-bit number that the program names directly.
   //
   //   [ 3:0]  the 4 protocol pins on the bidirectional bus, uio[3:0]

@@ -38,6 +38,22 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "gds.yaml")
 WANTED_LAYER = "Metal4"
 
 
+def _unquote(value: str) -> str:
+    """Strip the YAML quoting from a scalar.
+
+    The workflow pins the repository and the ref as quoted strings, and a
+    naive regex captures the quotes with them -- which then builds the
+    URL 'https://github.com/'TinyTapeout/tt-support-tools'.git' and fails
+    to fetch. That failure looks like "could not read tech.py from
+    tt-support-tools", which reads as a network problem rather than a
+    parsing bug.
+    """
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
 def upstream_tools_ref():
     """The tt-support-tools repo/ref the GDS workflow uses."""
     with open(WORKFLOW) as fh:
@@ -45,7 +61,7 @@ def upstream_tools_ref():
     repo = re.search(r"tools-repo:\s*(\S+)", text)
     ref = re.search(r"tools-ref:\s*(\S+)", text)
     if repo:
-        return repo.group(1), (ref.group(1) if ref else None)
+        return _unquote(repo.group(1)), (_unquote(ref.group(1)) if ref else None)
     # Not pinned: the action's default.
     return "TinyTapeout/tt-support-tools", None
 

@@ -87,7 +87,7 @@ def test_the_pin_field_is_five_bits():
 
 
 def test_the_side_set_mask_covers_every_protocol_pin():
-    """One bit per pin. Fifteen protocol pins need fifteen bits."""
+    """One bit per pin. Fourteen protocol pins need fourteen bits."""
     word = jas.encode_aux(0x7FFF, 0)
     assert (word >> 15) & 0x7FFF == 0x7FFF
 
@@ -99,7 +99,7 @@ def test_the_side_set_mask_covers_every_protocol_pin():
 def test_the_side_set_value_is_one_bit_per_pin():
     """The value field must reach pin 14.
 
-    A seven-bit value against a fifteen-bit mask would silently set the
+    A seven-bit value against a fourteen-bit mask would silently set the
     wrong level on the upper pins.
     """
     word = jas.encode_aux(0x7FFF, 1 << 13)

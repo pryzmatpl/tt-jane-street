@@ -96,6 +96,16 @@ See `CONGESTION.md` and `GPU-ROUTER-REAL-DESIGN.md`.
 
 - No GDS is claimed. The detailed router has not yet reported on this run.
 - The released design carries 301 max-fanout and 152 max-slew violations.
+
+
+**Corrected 2026-12-26.** The 301 max-fanout violations quoted here are the
+**released** build's (`v1.0-tapeout`), which held `set_max_fanout 10.0000`.
+The build that failed CI run 48857041916 held `MAX_FANOUT_CONSTRAINT 0`,
+which reaches the SDC as `set_max_fanout 0.0000` -- a limit nothing can meet
+-- and its `metrics.json` reports **53,104** fanout violations, not 301.
+`set_max_fanout 0` is not "no limit"; it is a limit of zero. The current
+configuration restores a real limit. See `docs/FINDINGS-2026-12-26.md`,
+Finding 2.
   Removing the constraints means this build carries them too. They are
   signoff items to waive or to fix in the design, and the trade is
   deliberate: a jam in the router is a jam, and a violation is a paper

@@ -92,7 +92,7 @@ The 24 pins are split between the protocol and the host:
 - **`uo[7:2]`** — six driven-only protocol outputs.
 - **`ui[3:0]`, `uio[7:4]`, `uo[1:0]`** — the host bus above.
 
-So a program has 15 protocol pins to work with: 5 bidirectional, 4
+So a program has 14 protocol pins to work with: 4 bidirectional, 4
 input-only, 6 output-only.
 
 ## What is in this repository

@@ -13,7 +13,14 @@ jobs:
         with:
           submodules: recursive
 
+      # PINNED TO A COMMIT SHA, for the same reason the GDS workflow
+      # pins it: the tag ttihp27a moved on 2026-12-23 from the commit
+      # that produced every artefact measured in docs/ to one that
+      # installs LibreLane 3.1.0 instead of 3.1.0rc1.
       - name: Build docs
-        uses: TinyTapeout/tt-gds-action/docs@ttihp27a
+        uses: TinyTapeout/tt-gds-action/docs@715292c32fb10dbb8efe8e4378e66828e6977c05
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2, the same as in gds.yaml
+          librelane-version: '3.1.0rc1'
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'

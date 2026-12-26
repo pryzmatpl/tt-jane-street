@@ -64,9 +64,9 @@ WANTED_STRATEGY = "AREA 0"
 WANTED_HIERARCHY_MODE = "flatten"
 
 # The placement density target. 60 is the LibreLane default and what the
-# passing sibling chip (ttsky26e-pryzm-cordic) uses on this PDK. It was
 # 65 until commit 0eacc4a, on an untested claim that 60 packs the cells
-# too tightly to route.
+# too tightly to route; the 65 claim was never measured in CI and still
+# left 11,863 congested units.
 WANTED_DENSITY_PCT = 60
 
 # The fanout and transition limits. These bound the clock tree and the
@@ -88,10 +88,113 @@ WANTED_MAX_TRANSITION = 3.0
 # so it is measured, not assumed.
 WANTED_POST_GRT_DESIGN_REPAIR = 1
 
-# The wire-length cap for the post-global-routing repair. With the cap
-# at 0 the step has no lever: it inserted 7 buffers in 19 nets and left
-# Metal3 at exactly 103.39%.
-WANTED_POST_GRT_MAX_WIRE_LENGTH = 600
+# The wire-length cap for the post-global-routing repair.
+#
+# 200 um is the MEASURED cut. The net-span distribution of THIS design,
+# read from the global router's own guide (after_grt.guide), whose
+# coordinates are in nanometres as the DEF's 'UNITS DISTANCE MICRONS
+# 1000' says: p50 22.8 um, p75 42.0, p90 122.4, p95 287.5, p99 473.3,
+# max 1462.1. At 200 um the cap selects the 8.2% of nets that are
+# actually long -- 4,213 of 51,644 -- which is the tail that carries the
+# congestion.
+#
+# The earlier figure of 600 um here was never measured; it came from the
+# same misread of nanometres-as-microns that produced a 50,000 um cap in
+# an earlier revision. 50,000 um would have selected nothing at all.
+# See docs/WIRELENGTH.md.
+WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
+
+# The corner the resizer must repair.
+#
+# The resizer runs 'repair_timing -setup' and reports '[INFO RSZ-0098] No
+# setup violations found' when it is looking at a corner that has no
+# violations. LibreLane's PnR steps use 'PNR_CORNERS or [DEFAULT_CORNER]'
+# (librelane/steps/openroad.py:361) and DEFAULT_CORNER is
+# nom_typ_1p20V_25C -- the corner where this design has +5.34 ns of slack.
+# The slow corner nom_slow_1p08V_125C is 6.7 ns worse and was never
+# repaired, which is how CI run 48857041916 died with 17 setup violations
+# at nom_slow_1p08V_125C and a fmax of 54.50 MHz against a 58.8 MHz
+# constraint.
+#
+# RSZ_CORNERS is LibreLane's own key for this: 'Resizer step-specific
+# override for PNR_CORNERS' (librelane/steps/common.py:471), read at
+# librelane/steps/openroad.py:2585 as
+# 'corners=self.config["RSZ_CORNERS"] or self.config["STA_CORNERS"]'.
+# The acceptance test is
+# 'timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0'.
+WANTED_RSZ_CORNERS = ["nom_slow_1p08V_125C"]
+
+# The power grid must not use TopMetal1.
+#
+# On ihp-sg13cmos5l, TopMetal1 is reserved for the chip-level power grid
+# that runs over all the tiles, and the Tiny Tapeout precheck FORBIDS
+# TopMetal1.drawing, TopMetal1.pin and TopMetal1.label on this PDK
+# (tt-support-tools/precheck/tech_data.py, forbidden_layers).
+#
+# The PDK's own default is 'set ::env(FP_PDN_HORIZONTAL_LAYER)
+# TopMetal1', which puts the horizontal power stripes there -- and the
+# two power pins' landing pads land on them. That is what the precheck
+# rejected on the released artefact: 'KLayout Checks FAIL: Forbidden
+# layer TopMetal1.drawing found'.
+#
+# A single-layer vertical Metal4 grid leaves TopMetal1 entirely empty,
+# the flow's own pdn_cfg.tcl, when PDN_MULTILAYER is 0, adds ONE
+# vertical stripe layer (PDN_VERTICAL_LAYER) and no horizontal layer at
+# all, so nothing is ever placed on TopMetal1.
+WANTED_PDN_MULTILAYER = 0
+
+# The power pins must be 2.1 um wide.
+#
+# The precheck requires power_pins_min_width = 2100 for ihp-sg13cmos5l
+# ('Port VGND has too small width in ...: 1.0 < 2.1 um'), and the PDK's
+# own default is 'set ::env(FP_PDN_VWIDTH) 1.0', so the power pins come
+# out 1.00 um wide. 2.1 um is the precheck's own minimum.
+#
+# It is a pdk=True variable, but the user's config is applied LAST --
+# librelane/config/config.py does 'raw.update(kwargs)' after the PDK's
+# config.tcl has been evaluated -- so setting it here is what counts.
+#
+# The 10 um die-edge rule is NOT a problem on this PDK: the released
+# design's Metal4 power pins are at y 3.56..707.08 um in a 710.64 um
+# die, a 3.56 um inset at both ends, well inside the limit. The straps
+# reach the edge because PDN_ENABLE_PINS promotes them to block pins.
+# PDN_EXTEND_TO is therefore left at its default on purpose.
+WANTED_PDN_VWIDTH = 2.1
+
+# The core margins.
+#
+# The power straps start on the core boundary, so these are in multiples
+# of the site height (3.78 um) or the site width (0.48 um) -- MEASURED
+# from this PDK's own floorplan log: 'Using site height: 3.78 and site
+# width: 0.48'.
+#
+# The precheck rejects a power port more than 10 um from the die edge,
+# and that rule is what decides the VERTICAL margins:
+#
+#   mult   vertical inset   precheck
+#     1         3.78 um     inside the 10 um limit
+#     2         7.56 um     inside
+#     3        11.34 um     OUTSIDE -- rejected
+#     4        15.12 um     OUTSIDE -- rejected
+#
+# The released design used 1, and the measurement of the released LEF
+# agrees: the Metal4 power pins are at y 3.56..707.08 um in a 710.64 um
+# die, a 3.56 um inset at BOTH ends.
+#
+# The horizontal margin is 0.48 um per unit, so it is never close to the
+# limit; 6 is what the released design used.
+#
+# NOTE: the sibling chip on sky130A used 3, which is 3 x 2.66 = 7.98 um
+# on THAT PDK's site height and therefore inside the limit. On THIS PDK
+# the same 3 is 11.34 um and outside it. Copying the sibling's margin
+# here would have introduced a precheck failure.
+WANTED_VERTICAL_MARGIN_MULT = 1
+WANTED_HORIZONTAL_MARGIN_MULT = 6
+
+# The bottom margin. It IS set in src/config.json, and it has to be:
+# LibreLane's default of 4 would be 15.12 um from the bottom edge, over
+# the precheck's 10 um limit.
+WANTED_BOTTOM_MARGIN_MULT = 1
 
 
 
@@ -294,7 +397,7 @@ def main():
     # PL_TARGET_DENSITY_PCT sets how tightly the placer packs the cells.
     # Too tight and the router cannot find a legal route; too loose and
     # the design does not fit the die. 60 is the LibreLane default and
-    # what the passing sibling chip uses on this PDK.
+    # what the LibreLane default is.
     want_density = ours.get("PL_TARGET_DENSITY_PCT")
     got_density = merged.get("PL_TARGET_DENSITY_PCT")
     if want_density is not None:
@@ -322,7 +425,15 @@ def main():
                         ("RUN_POST_GRT_DESIGN_REPAIR",
                          WANTED_POST_GRT_DESIGN_REPAIR),
                         ("GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH",
-                         WANTED_POST_GRT_MAX_WIRE_LENGTH)):
+                         WANTED_POST_GRT_MAX_WIRE_LENGTH),
+                        ("RSZ_CORNERS", WANTED_RSZ_CORNERS),
+                        ("FP_PDN_MULTILAYER", WANTED_PDN_MULTILAYER),
+                        ("PDN_VWIDTH", WANTED_PDN_VWIDTH),
+                        ("LEFT_MARGIN_MULT", WANTED_HORIZONTAL_MARGIN_MULT),
+                        ("RIGHT_MARGIN_MULT", WANTED_HORIZONTAL_MARGIN_MULT),
+                        ("TOP_MARGIN_MULT", WANTED_VERTICAL_MARGIN_MULT)):
+    # BOTTOM_MARGIN_MULT is deliberately left at LibreLane's default; it
+    # is checked separately because it is not set in src/config.json.
         got = merged.get(key)
         if got is None:
             print()
@@ -338,6 +449,19 @@ def main():
             failed = True
         else:
             print(f"PASS  {key} = {got!r}")
+
+    # BOTTOM_MARGIN_MULT is not in src/config.json, so the merged config
+    # carries LibreLane's default. It is checked here, separately, so
+    # that a change to it is noticed.
+    got_bottom = merged.get("BOTTOM_MARGIN_MULT", 4)
+    if got_bottom != WANTED_BOTTOM_MARGIN_MULT:
+        print()
+        print(f"FAIL  BOTTOM_MARGIN_MULT is {got_bottom!r}, the flow "
+              f"needs {WANTED_BOTTOM_MARGIN_MULT!r}")
+        print("      See docs/FLOW-STATUS.md.")
+        failed = True
+    else:
+        print(f"PASS  BOTTOM_MARGIN_MULT = {got_bottom!r}")
 
     return 1 if failed else 0
 

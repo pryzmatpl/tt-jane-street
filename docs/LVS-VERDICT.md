@@ -107,6 +107,13 @@ Together with the checker's own metrics from the same run:
 | `design__max_slew_violation_count` | 152 | slew violations -- open |
 | `design__max_fanout_violation_count` | 301 | fanout violations -- open |
 
+> **Corrected 2026-12-26:** these two rows are the **released** build's
+> metrics. The build that failed CI run 48857041916 held
+> `MAX_FANOUT_CONSTRAINT 0`, which reaches the SDC as
+> `set_max_fanout 0.0000` -- a limit nothing can meet -- so its
+> `design__max_fanout_violation_count` is **53,104**, not 301. See
+> `docs/FINDINGS-2026-12-26.md`, Finding 2.
+
 And the router's own verdict:
 
 ```

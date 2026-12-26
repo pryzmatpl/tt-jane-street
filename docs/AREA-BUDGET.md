@@ -78,8 +78,8 @@ Twenty-four pins for everything, which is the tightest part of the
 design.
 
 ```
-15 protocol pins
-  5 bidirectional   uio[4:0]   drive and sample -- the protocol bus
+14 protocol pins
+  4 bidirectional   uio[3:0]   drive and sample -- the protocol bus
   4 sampled only    ui[7:4]    inputs the engine can watch
   6 driven only     uo[7:2]    outputs the engine can hold
 

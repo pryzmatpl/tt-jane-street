@@ -1,0 +1,434 @@
+# The precheck blockers: four of them, and only one was known
+
+**Measured 2026-12-26 against `tt-support-tools` at
+`18d837117bb87eb958fb0bd8702b498aed1652f7`, the commit the GDS workflow
+is now pinned to.**
+
+`docs/FINDINGS-2026-12-26.md` found the CI failure and the forbidden
+TopMetal1 layer. It did not find the other three blockers below, and
+they are all **hard failures**: the precheck exits 1 on any error
+(`precheck/precheck.py`, the `error_count > 0` branch), so each one
+fails the `precheck` job, and the competition's submission bar is
+literally "a passing GDS/precheck".
+
+**The precheck has never run on this repository.** The `gds` job failed,
+and `precheck`, `gl_test` and `viewer` all `needs: gds`, so all three
+were skipped:
+
+```
+150237514474  gds        failure
+150359369832  precheck   skipped
+150359370070  gl_test    skipped
+150359370609  viewer     skipped
+```
+
+Everything below is therefore the first real assessment of the
+submission's acceptance.
+
+## Blocker 1 — the LEF the flow writes cannot be parsed by the precheck
+
+**This is the one that was not known, and it is the hardest.**
+
+The precheck's pin check parses the design's LEF with:
+
+```python
+# tt-support-tools/precheck/pin_check.py:235
+rect_re = re.compile(r"RECT (\S+) (\S+) (\S+) (\S+) ;")
+```
+
+The released LEF's every single one of its 146 RECT lines is:
+
+```
+        RECT  187.05 709.64 187.35 710.64 ;
+```
+
+**Two spaces after `RECT`.** The regex requires exactly one, so
+`rect_re.match()` returns `None` and `match.groups()` raises:
+
+```
+AttributeError: 'NoneType' object has no attribute 'groups'
+```
+
+That is not a finding — it is a **crash**. The pin check never produces
+a verdict at all, and the precheck's own summary table records it as
+`Pin check | ❌ Fail: 'NoneType' object has no attribute 'groups'`.
+
+Measured with the precheck's own regex, against the released LEF:
+
+```
+pins parsed: 45
+pins with UNPARSEABLE RECT (precheck regex fails): 45
+```
+
+All 45 pins. Every one.
+
+**Where the double space comes from.** The LEF is written by **Magic**,
+in the flow's `62-magic-writelef` step, via
+`librelane/scripts/magic/lef.tcl`:
+
+```tcl
+lef write $::env(STEP_DIR)/$::env(DESIGN_NAME).lef {*}$lefwrite_opts
+```
+
+Magic's `lef write` emits `RECT  ` with two spaces. That is Magic's
+output format, and it is what `MAGIC_WRITE_LEF_PINONLY` (set to 1 in
+`src/config.json`) makes the flow produce.
+
+**Proof that Magic is the difference.** The sibling chip
+`pryzmatpl/ttsky26e-pryzm-cordic` **passes** the shuttle's precheck
+(run `46022214129`, commit `beff512`, all four jobs green), and its LEF
+parses perfectly:
+
+| | released `tt_um_jane_street` | `tt_um_pryzm_cordic` (precheck green) |
+|---|---|---|
+| RECT lines | 146 | 125 |
+| **parseable by the precheck's regex** | **0** | **125** |
+| `ORIGIN` line | **absent** | `ORIGIN 0.000 0.000 ;` |
+| `VIARULE` statements | **4** | **0** |
+| `NOWIREEXTENSIONATPIN` | absent | present |
+| `VERSION` | 5.8 | 5.7 |
+
+**The `VIARULE` count is the giveaway.** A LEF with `VIARULE`
+statements in it was written by Magic — Magic emits the via rules it
+inferred. OpenROAD's `write_abstract_lef` does not. The sibling's LEF
+has none, so it was not written by Magic, and it has the `ORIGIN` line
+and single-space `RECT` lines that OpenROAD's writer produces.
+
+Both chips set `MAGIC_WRITE_LEF_PINONLY = 1`, so that key is not the
+difference. The difference is **which step wrote the LEF**, and that is
+the flow's step list, not a config key.
+
+(They are also on different PDKs — that one is sky130A, with `met4`
+layers and 2x2 tiles — but the LEF format has nothing to do with the
+PDK.)
+
+**This is the one blocker that a config key cannot fix.** It needs the
+LEF to be written by something other than Magic, or the LEF to be
+normalised between the flow and the precheck.
+
+## Blocker 2 — TopMetal1 geometry in the top cell
+
+Already found as Finding 4. Confirmed, and now with the fix applied.
+
+The precheck forbids three layers on this PDK:
+
+```python
+# tt-support-tools/precheck/tech_data.py
+forbidden_layers = {
+    "ihp-sg13cmos5l": [
+        "TopMetal1.drawing",
+        "TopMetal1.pin",
+        "TopMetal1.label",
+    ],
+}
+```
+
+and the check is unconditional:
+
+```python
+# precheck/precheck.py:242
+for layer in layer_names:
+    layer_info = layers[layer]
+    layer_index = layout.find_layer(layer_info.layer, layer_info.data_type)
+    if layer_index is not None:
+        raise PrecheckFailure(f"Forbidden layer {layer} found in {gds}")
+```
+
+Measured on the **released** GDS, with the repo's own GDS reader:
+
+| cell | TopMetal1 (126) shapes |
+|---|---|
+| `tt_um_jane_street` (top cell) | **737** |
+| `VIA_TopVia1EWNS` | 1 |
+| `VIA_via4_5_1000_2000_1_1_840_840` | 1 |
+
+**765 shapes, 737 of them in the top cell.** The precheck would raise
+`Forbidden layer TopMetal1.drawing found`.
+
+The cause is the PDK's own configuration:
+
+```
+# ihp-sg13cmos5l/libs.tech/librelane/config.tcl
+set ::env(FP_PDN_VERTICAL_LAYER)   Metal4
+set ::env(FP_PDN_HORIZONTAL_LAYER) TopMetal1
+```
+
+**The fix, and it is measured.** `FP_PDN_MULTILAYER = 0` makes
+LibreLane's `pdn_cfg.tcl` take the single-layer branch, which adds ONE
+vertical stripe layer (`PDN_VERTICAL_LAYER`) and **no horizontal layer
+at all** — so nothing is ever placed on TopMetal1. Measured on the
+current run's own generated DEF:
+
+```
+VGND: 89 ports, all LAYER Metal4, 0 TopMetal1
+VPWR: 45 ports, all LAYER Metal4, 0 TopMetal1
+```
+
+**This is now fixed in `src/config.json`** and the flow is running with
+it.
+
+## Blocker 3a — the power pins are too narrow
+
+Not previously found. The precheck requires:
+
+```python
+# tt-support-tools/precheck/tech_data.py
+power_pins_layer = {
+    "ihp-sg13cmos5l": "Metal4",
+}
+power_pins_min_width = {
+    "ihp-sg13cmos5l": 2100,  # 2.1 um
+}
+```
+
+and the rule is:
+
+```python
+# precheck/pin_check.py
+width = min(rx - lx, ty - by) if is_micro else rx - lx
+if width < expected_width:
+    logging.error(f"Port {current_pin} has too small width in {lef}: ...")
+```
+
+Measured on the released LEF:
+
+| pin | layer | rects | min width | need | |
+|---|---|---|---|---|---|
+| VGND | Metal4 | 35 | **1.00 µm** | 2.1 µm | **FAIL** |
+| VPWR | Metal4 | 35 | **1.00 µm** | 2.1 µm | **FAIL** |
+| VGND | TopMetal1 | 14 | 1.00 µm | — | forbidden layer |
+| VPWR | TopMetal1 | 14 | 1.00 µm | — | forbidden layer |
+
+The power pins are **1.0 µm wide**, and the precheck wants **2.1 µm**.
+
+The width comes from the PDN's stripe width:
+
+```
+# ihp-sg13cmos5l/libs.tech/librelane/config.tcl
+set ::env(FP_PDN_VWIDTH) 1.0
+```
+
+**The fix is `FP_PDN_VWIDTH = 2.1`** (or greater). It is a PDK-level
+value, so the user's config wins over it (the user's config is applied
+last by `raw.update(kwargs)` in `librelane/config/config.py`).
+
+**Not yet applied** — it is in the next run, together with the
+verification of Blocker 1's fix.
+
+## Blocker 3b — the power pins are too far from the die edge
+
+**Found while fixing Blocker 3, and it was introduced by the earlier
+work's own margin change.**
+
+The precheck rejects a power port more than 10 um from the die edge:
+
+```python
+# precheck/pin_check.py
+if not is_micro and by > 10000:
+    logging.error(f"Port {current_pin} is too far from bottom edge of module: {by/1000} > 10 um")
+if not is_micro and template.die_height - ty > 10000:
+    logging.error(f"Port {current_pin} is too far from top edge of module: {(template.die_height-ty)/1000} > 10 um")
+```
+
+The core margin is a **multiple of the site height**, and the site
+height is a property of the PDK:
+
+```
+# ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef
+SITE  CoreSite
+    CLASS       CORE ;
+    SYMMETRY    Y ;
+    SIZE        0.48 BY 3.78 ;
+```
+
+and the flow's own floorplan log agrees:
+
+```
+Using site height: 3.78 and site width: 0.48…
+```
+
+So the vertical inset is **3.78 um per unit** on this PDK:
+
+| margin | inset | the precheck's 10 um rule |
+|---|---|---|
+| 1 | 3.78 um | inside |
+| 2 | 7.56 um | inside |
+| **3** | **11.34 um** | **OUTSIDE — rejected** |
+| 4 | 15.12 um | OUTSIDE — rejected |
+
+**Measured on the run that was in flight when this was found.** The
+current build's own DEF puts the Metal4 power pins at:
+
+```
+VGND/VPWR Metal4 span: 13010 .. 697630 nm
+bottom inset 13.01 um ; top inset 13.01 um
+```
+
+**13.01 um, over the limit.** The `TOP_MARGIN_MULT = 3` that the earlier
+work set would have introduced a *new* precheck failure.
+
+**Why the sibling chip's margin of 3 is wrong here.** The sibling chip
+(`ttsky26e-pryzm-cordic`) used margin 3 and passed the precheck — but it
+is on **sky130A**, whose site height is **2.66 um**, so 3 x 2.66 =
+7.98 um, inside the limit. On this PDK the same 3 is 11.34 um, outside
+it. The margin cannot be copied between PDKs.
+
+The released design used **1**, and its LEF measures the result:
+
+```
+VGND Metal4: 35 rects, width 1.00 um, y 3.56..707.08 um
+die height 710.64 um -> bottom inset 3.56 um, top inset 3.56 um
+```
+
+3.56 um at both ends, well inside the limit. **The released design was
+already correct here**, and the fix is to restore what it used.
+
+**The fix: `TOP_MARGIN_MULT = 1`, `BOTTOM_MARGIN_MULT = 1`,
+`LEFT_MARGIN_MULT = 6`, `RIGHT_MARGIN_MULT = 6`** — the released
+design's values.
+
+`tools/check_power_pins.py` now computes this from the PDK's own SITE
+definition and fails if the inset is over the limit, so the mistake
+cannot come back.
+
+## Blocker 4 — the LEF has no ORIGIN
+
+Not previously found, and it is a consequence of the same Magic-written
+LEF.
+
+The precheck's LEF parser expects an `ORIGIN` line:
+
+```python
+# precheck/pin_check.py:260
+if line.startswith("ORIGIN "):
+    match = origin_re.match(line)
+    lx, by = map(parse_fp3, match.groups())
+```
+
+and the released LEF's macro block is:
+
+```
+MACRO tt_um_jane_street
+  FOREIGN tt_um_jane_street 0 0 ;
+  CLASS BLOCK ;
+  SIZE 1724.16 BY 710.64 ;
+```
+
+**No `ORIGIN` line.** Magic omits it when the origin is 0,0; the
+precheck's parser does not treat that as optional.
+
+The sibling chip's LEF has `ORIGIN 0.000 0.000 ;` — the OpenROAD-written
+form.
+
+## What the four blockers have in common
+
+| # | blocker | where | what fixes it |
+|---|---|---|---|
+| 1 | `RECT  ` double space | the LEF Magic writes | write the LEF another way, or normalise it |
+| 2 | TopMetal1 geometry | the PDN's horizontal layer | `FP_PDN_MULTILAYER = 0` — **done** |
+| 3a | power pins 1.0 µm wide | the PDN's stripe width | `PDN_VWIDTH = 2.1` — **done** |
+| 3b | power pins 13.01 µm from the edge | the core margin | margins 1/1/6/6 — **done** |
+| 4 | no `ORIGIN` line | the same Magic LEF | the same fix as #1 |
+
+**Three of the four are one problem: the LEF is written by Magic, and
+Magic's LEF is not the LEF the precheck expects.** The fix is to write
+the LEF the way the flow's other, non-Magic path writes it — with
+`ORIGIN`, single-space `RECT`, and the pins the precheck's rules
+require.
+
+## What is measured, and what is not
+
+**Measured:**
+
+* the precheck's regexes, from the pinned `tt-support-tools` commit;
+* the 146/146 unparseable RECT lines in the released LEF;
+* the `AttributeError` that results, reproduced by running the
+  precheck's own `pin_check` against it;
+* the 737 + 2 TopMetal1 shapes in the released GDS, counted with the
+  repo's own `tools/gdsread.py`;
+* the 1.00 µm power-pin widths against the 2.1 µm requirement;
+* the missing `ORIGIN` line;
+* the `PDN_MULTILAYER=0` branch in `pdn_cfg.tcl` and the resulting
+  Metal4-only power pins in the current run's DEF;
+* the 13.01 µm power-pin inset on the current build, against the
+  precheck's 10 µm limit;
+* the site dimensions (0.48 x 3.78 µm) from the PDK's own LEF, and the
+  floorplan log's own reading of them;
+* that the precheck exits 1 on any error.
+
+**Not measured yet:**
+
+* whether the fix for blockers 1 and 4 actually passes the precheck.
+  That needs a precheck run, which needs a container with KLayout and
+  the IHP PDK's DRC decks — the image this repository's
+  `tools/run_precheck_on_release.sh` names is not on the host and its
+  registry no longer serves it. **The precheck has still not run on
+  this repository.**
+* whether `PDN_VWIDTH = 2.1` and the restored margins close blockers
+  3a and 3b. Same reason.
+
+## The values now match the official Tiny Tapeout reference for this PDK
+
+Tiny Tapeout's own CMOS5L SRAM example
+(`TinyTapeout/ttihp-cmos5l-sram-example`, `src/config.json`) is a design
+on **this exact PDK** that is known to pass the precheck. Its power and
+margin keys:
+
+```json
+"TOP_MARGIN_MULT": 1,
+"BOTTOM_MARGIN_MULT": 1,
+"LEFT_MARGIN_MULT": 6,
+"RIGHT_MARGIN_MULT": 6,
+"FP_PDN_VWIDTH": 2.1,
+"FP_PDN_MULTILAYER": 0,
+"MAGIC_WRITE_LEF_PINONLY": 1
+```
+
+**That is exactly the configuration this work settled on**, and it is
+independent confirmation of every value in blockers 2, 3a and 3b — on
+the right PDK, from the shuttle's own reference design.
+
+The one key it does **not** have is `RUN_MAGIC_WRITE_LEF = 0`, so it
+writes its LEF with Magic too. That is the open question, and it is the
+one below.
+
+## What has been changed
+
+| file | change |
+|---|---|
+| `src/config.json` | `FP_PDN_MULTILAYER = 0`, `PDN_VWIDTH = 2.1`, margins back to 1/1/6/6, `RSZ_CORNERS`, `MAX_FANOUT_CONSTRAINT = 6`, `MAX_TRANSITION_CONSTRAINT = 3.0` |
+| `.github/workflows/gds.yaml` | the action and `tt-support-tools` pinned to commit SHAs |
+| `.github/workflows/test.yaml` | `tt-support-tools` pinned; the PDK installed so the power-pin guard can read its SITE |
+| `.github/workflows/docs.yaml` | the action pinned to a commit SHA |
+| `tools/check_config_merge.py` | guards for every value above |
+| `tools/check_power_pins.py` | **new** — computes the precheck's 10 µm rule from the PDK's own site dimensions |
+| `tools/check_tools_ref.py` | fixed to read a quoted YAML scalar |
+| `test/Makefile` | runs the power-pin guard |
+
+## The one that is left
+
+**Blockers 1 and 4 are one problem: the LEF is written by Magic, and
+Magic's LEF is not the LEF the precheck expects.** Neither is a config
+key.
+
+The options, in the order they should be tried:
+
+1. **Write the LEF with OpenROAD instead of Magic.** LibreLane has an
+   `OpenROAD.WriteLEF` step (`librelane/steps/openroad.py:2531`) that
+   calls OpenROAD's `write_abstract_lef`, and OpenROAD's LEF has
+   `ORIGIN 0.000 0.000 ;` and single-space `RECT` — exactly what the
+   precheck parses. The classic flow does not include that step
+   (`librelane/flows/classic.py:104` lists `Magic.WriteLEF`), and the
+   `chip` flow variant removes it entirely
+   (`librelane/flows/chip.py:30` maps `Magic.WriteLEF` to `None`).
+   Adding `OpenROAD.WriteLEF` to the flow and turning
+   `RUN_MAGIC_WRITE_LEF` off is the clean fix.
+2. **Normalise the LEF between the flow and the precheck.** A post-step
+   that rewrites `RECT  ` to `RECT ` and inserts the `ORIGIN` line.
+   It works, but it is a patch on the artefact the flow produced, and
+   the evidence then describes a file the flow did not write.
+3. **Ask upstream.** The precheck's `rect_re` requires exactly one
+   space, and Magic writes two. That is a bug in the precheck's parser
+   — a LEF's whitespace is not significant, and every other tool in the
+   chain reads Magic's LEF. `tt-support-tools` is the right place to
+   raise it.

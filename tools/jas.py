@@ -9,36 +9,44 @@ WHAT THIS IS
     the silicon.
 
 THE INSTRUCTION WORD
-    A 32-bit word. The opcode is one-hot in bits [31:26]. The operands
+    A 32-bit word. The opcode is one-hot in bits [31:24]. The operands
     live in the low bits:
 
-        [11:0]   DELAY   the cycle count to wait after this instruction
-        [12]      LEVEL   the level a WAIT waits for
-        [17:13]  PIN     the pin index for a pin operation
-        [18]      COND    the jump is conditional on the pin
+        [23:8]   DELAY   the cycle count to wait after this instruction
+        [7:3]    PIN     the pin index for a pin operation
+        [2]      LEVEL   the level a WAIT waits for
+        [1]      COND    the jump is conditional on the pin
+        [0]      AUX     the next slot is an auxiliary word
 
-    A jump uses those bits differently, because it has nothing to drive
-    and nothing to wait for:
+    A jump's target is NOT in the instruction word. It is in the
+    auxiliary word, because the program counter is six bits wide and
+    the instruction word has no room for it:
 
-        [23:7]   TARGET  the instruction index to jump to
-        [6]      LEVEL   the level the pin must reach for the jump
+        [5:0]    TARGET  the instruction index to jump to
+
+    (This header used to describe an older format -- a 26-bit opcode
+    field, a 12-bit delay, and the jump target inside the instruction
+    word. The code below has always used the layout above; the header
+    was the part that was out of date. The RTL in src/pio.sv is the
+    authority: `op = ir[31:24]`, `delay_cnt = ir[23:8]`,
+    `pin_idx = ir[7:3]`, `level = ir[2]`, `cond = ir[1]`,
+    `has_aux = ir[0]`, and `target = aux_word[PC_W-1:0]`.)
 
 THE SIDE-SET IS A SEPARATE WORD
     Which pins the engine drives, and to what level, is NOT in the
     instruction word. It is a second word, fetched at the next slot.
 
-    That is because the side-set mask needs one bit per pin. With 15
+    That is because the side-set mask needs one bit per pin. With 14
     protocol pins the mask is 15 bits, and the side-set value is one
     bit per pin in the low bits of its own word. Putting both in the
-    instruction word would not fit alongside a 12-bit delay.
+    instruction word would not fit alongside a 16-bit delay.
 
     So a side-setting instruction occupies TWO slots: the instruction,
     then the side-set word. The assembler lays them out and the program
     counter skips the side-set word automatically.
 
-    The 12-bit delay reaches 4095 cycles. At 60 MHz that is down to
-    about 14.6 kbaud, which covers every baud rate a serial protocol
-    uses.
+    The 16-bit delay reaches 65535 cycles. At 60 MHz that is 1094 us,
+    which covers every baud rate a serial protocol uses.
 
 THE PIN MAP
     14 protocol pins, numbered the way the chip numbers them:

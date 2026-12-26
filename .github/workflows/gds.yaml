@@ -19,17 +19,102 @@ jobs:
         with:
           submodules: recursive
 
+      # The action is PINNED TO A COMMIT SHA, not to the ttihp27a tag.
+      #
+      # The tag ttihp27a was created for 715292c32f (2026-12-08,
+      # "chore: bump LibreLane to 3.1.0rc1 for ihp-sg13cmos5l") -- the
+      # commit that produced every artefact measured in docs/. It has
+      # since been MOVED to cb8b42247b12 (2026-12-23, "chore: bump
+      # LibreLane to 3.1.0 for all PDKs"), whose action.yml default
+      # installs LibreLane 3.1.0 instead of 3.1.0rc1.
+      #
+      # A tag that moves under the workflow is a moving baseline: the
+      # next run would not be the flow this repository's docs describe,
+      # and nothing measured here would be comparable to it. So the
+      # commit is pinned, and the LibreLane version is pinned with it,
+      # explicitly -- the two go together.
+      #
+      # See docs/FINDINGS-2026-12-26.md, Finding 3.
       - name: Build GDS
-        uses: TinyTapeout/tt-gds-action@ttihp27a
+        uses: TinyTapeout/tt-gds-action@715292c32fb10dbb8efe8e4378e66828e6977c05
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
+          librelane-version: '3.1.0rc1'
+          # tt-support-tools is PINNED TO A COMMIT SHA, for the same
+          # reason the action is.
+          #
+          # It is the thing that decides the routing layer
+          # (project_top_metal_layer), the die size, the config merge and
+          # the precheck's ruleset. Its 'main' branch moved on
+          # 2026-12-23 to 'ci(test-harden): bump librelane to 3.1.0',
+          # which also changed precheck/tech_data.py -- the file that
+          # decides which layers are forbidden. A moving baseline here
+          # would make the precheck's verdict incomparable between runs.
+          #
+          # This commit is the one the flow was measured against, and the
+          # one whose tech.py says project_top_metal_layer = "Metal4"
+          # for ihp-sg13cmos5l.
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
+
+      # THE GATE THAT FAILED. CI run 48857041916 died at the flow's own
+      # deferred-error gate with "Setup violations found in the following
+      # corners: * nom_slow_1p08V_125C" -- 17 violations, -1.3487 ns of
+      # slack, fmax 54.50 MHz against a 58.8 MHz constraint.
+      #
+      # The flow's own message names the corner but not the number, and
+      # it only says it at the very end of a 3.5 hour run. This step
+      # reads the metric the flow wrote and fails with the NUMBER, at
+      # the point in the run where the number is known.
+      #
+      # The number is the same one the flow's gate reads:
+      #   timing__setup_vio__count__corner:nom_slow_1p08V_125C
+      - name: The slow corner has no setup violations
+        if: always() && hashFiles('runs/wokwi/final/metrics.json') != ''
+        shell: bash
+        run: |
+          set -uo pipefail
+          M=runs/wokwi/final/metrics.json
+          echo "=== the slow corner ==="
+          python3 - "$M" <<'PYEOF'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          def g(k):
+              v = m.get(k, "MISSING")
+              print(f"  {k} = {v}")
+              return v
+          viol = g("timing__setup_vio__count__corner:nom_slow_1p08V_125C")
+          tns  = g("timing__setup__tns__corner:nom_slow_1p08V_125C")
+          wns  = g("timing__setup__wns__corner:nom_slow_1p08V_125C")
+          ws   = g("timing__setup__ws__corner:nom_slow_1p08V_125C")
+          fmax = g("timing__clock__fmax__corner:nom_slow_1p08V_125C")
+          fan  = g("design__max_fanout_violation__count")
+          slew = g("design__max_slew_violation__count")
+          bad = False
+          if viol == "MISSING":
+              print("  FAIL  the metric is missing; the run did not reach signoff")
+              bad = True
+          elif viol != 0:
+              print(f"  FAIL  {viol} setup violations at the slow corner")
+              bad = True
+          if isinstance(wns, (int, float)) and wns < 0:
+              print(f"  FAIL  the worst setup slack is {wns} ns")
+              bad = True
+          if isinstance(fmax, (int, float)) and fmax < 58.8:
+              print(f"  FAIL  fmax {fmax} MHz is under the 58.8 MHz constraint")
+              bad = True
+          sys.exit(1 if bad else 0)
+          PYEOF
 
   precheck:
     needs: gds
     runs-on: ubuntu-26.04
     steps:
       - name: Run Tiny Tapeout Precheck
-        uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
+        uses: TinyTapeout/tt-gds-action/precheck@715292c32fb10dbb8efe8e4378e66828e6977c05
+        with:
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
 
   gl_test:
     needs: gds
@@ -41,7 +126,10 @@ jobs:
           submodules: recursive
 
       - name: GL test
-        uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
+        uses: TinyTapeout/tt-gds-action/gl_test@715292c32fb10dbb8efe8e4378e66828e6977c05
+        with:
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
 
   viewer:
     needs: gds
@@ -50,4 +138,7 @@ jobs:
       pages: write # to deploy to Pages
       id-token: write # to verify the deployment originates from an appropriate source
     steps:
-      - uses: TinyTapeout/tt-gds-action/viewer@ttihp27a
+      - uses: TinyTapeout/tt-gds-action/viewer@715292c32fb10dbb8efe8e4378e66828e6977c05
+        with:
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
