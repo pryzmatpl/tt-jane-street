@@ -392,6 +392,59 @@ The one key it does **not** have is `RUN_MAGIC_WRITE_LEF = 0`, so it
 writes its LEF with Magic too. That is the open question, and it is the
 one below.
 
+## The precheck's own record of its first run
+
+`tt-support-tools/precheck/reports/results.md` has the result of the
+precheck's **first run on this repository**, on 2026-12-11 — the run
+`docs/FLOW-STATUS.md` refers to as "the precheck, run for the first
+time":
+
+```
+| Check | Result |
+|-----------|--------|
+| KLayout pin label overlapping drawing | ✅ |
+| KLayout SG13CMOS5L DRC | ✅ |
+| KLayout zero area | ✅ |
+| KLayout Checks | ❌ Fail: Forbidden layer TopMetal1.drawing found in /work/gds/tt_um_jane_street.gds |
+| Pin check | ❌ Fail: [Errno 2] No such file or directory: '../tech/ihp-sg13cmos5l/def/tt_block_8x4_pgvdd.def' |
+| Boundary check | ❌ Fail: [Errno 2] No such file or directory: '../tech/ihp-sg13cmos5l/def/tt_block_8x4_pgvdd.def' |
+| Layer check | ❌ Fail: Invalid layers in GDS: {(126, 0), (126, 2), (126, 25), (125, 0)} |
+| Cell name check | ✅ |
+| Analog pin check | ✅ |
+| Verilog syntax check | ✅ |
+```
+
+**Two of the failures are the design's, and two are the harness's.**
+
+The design's:
+
+* `KLayout Checks` — the forbidden TopMetal1 layer. **Blocker 2, fixed.**
+* `Layer check` — `{(126, 0), (126, 2), (126, 25), (125, 0)}` are the
+  TopMetal1 and TopVia1 CALMA indices, so it is the same finding seen
+  from the other side. **Blocker 2, fixed.**
+
+The harness's — and this matters, because a harness failure hides the
+design's:
+
+* `Pin check` and `Boundary check` both failed with
+  `No such file or directory: '../tech/ihp-sg13cmos5l/def/tt_block_8x4_pgvdd.def'`.
+  The DEF template was not reachable from the working directory, so
+  **the pin check never ran against the design at all.** That is the
+  check that would have reported blockers 1, 3a and 3b.
+
+**So the pin check has still never actually examined this design's
+LEF.** It failed on a path before it read a file. That is why
+blockers 1, 3a and 3b had to be found by reading the precheck's source
+rather than by running it.
+
+`tools/run_precheck.sh` stages `tech/` and `tech-files/` beside the
+GDS, which is what makes the template reachable and the pin check real.
+
+**The DRC itself passes**: `KLayout SG13CMOS5L DRC ✅` and
+`KLayout pin label overlapping drawing ✅`. The die's geometry is
+manufacturable under the foundry's rules; what fails is the shuttle's
+assembly rules — the power pins on a forbidden layer.
+
 ## What has been changed
 
 | file | change |
