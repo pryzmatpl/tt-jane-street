@@ -24,13 +24,64 @@ ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
 .PHONY: all test test-jas test-rtl test-cocotb test-asm-rtl programs images clean
 
+# The cocotb testbench, and the GATE-LEVEL variant of it.
+#
+# The Tiny Tapeout CI's gl_test job does this:
+#
+#   cp tt_submission/*.v test/gate_level_netlist.v
+#   cd test
+#   make clean
+#   GATES=yes make
+#
+# So `GATES=yes` has to mean: link the GATE-LEVEL NETLIST instead of
+# the RTL, and run the same testbench against it.
+#
+# It is the same testbench deliberately. A gate-level run that checks
+# a different property than the RTL run says nothing about the RTL.
+# The cocotb testbench instantiates `tt_um_jane_street`, and the
+# netlist provides a module by that name -- so the ONLY thing that
+# changes is which implementation gets linked.
+#
+# The cell models have to be patched first, the same way the
+# gate-level script patches them: the models declare `delayed_`
+# signals and a `notifier` that the specify block's timing checks are
+# supposed to drive, and an unsimulated model leaves every register X.
+#
+# The netlist is the one the CI downloads; test/gate_level_netlist.v is
+# where it puts it. A local run can point GL_NETLIST at any netlist.
+
+GATE_NETLIST ?= $(ROOT)/test/gate_level_netlist.v
+PDK_ROOT ?= /home/runner/pdk
+
+# The cell models for the gate-level run.
+GL_CELLMODELS := $(PDK_ROOT)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog/sg13cmos5l_stdcell.v
+GL_PRIMITIVES := $(PDK_ROOT)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog/sg13cmos5l_udp.v
+GL_PATCHED ?= /tmp/gl-cellmodels
+
+.PHONY: all test test-jas test-rtl test-cocotb test-cocotb-gates test-asm-rtl \
+        programs images clean gate-cellmodels gate-verilog-sources
+
 all: test
 
 # The cocotb test is part of `all`, because it is the test the CI runs
 # and the one that produces results.xml. Leaving it out of the default
 # target meant `make` succeeded, the workflow then failed looking for
 # results.xml, and the real cocotb test never ran anywhere.
+#
+# `GATES=yes make` is what the CI's gl_test job runs. It has to select
+# the GATE-LEVEL netlist instead of the RTL, and it has to run the
+# SAME testbench against it -- a gate-level run that checks a different
+# property than the RTL run says nothing about the RTL.
+#
+# The gate-level job does not want the assembler tests or the
+# configuration guards: they do not depend on the netlist, and the
+# guards read the PDK, which the gl_test job installs at its own path.
+# So the target is just the gate-level cocotb test.
+ifeq ($(GATES),yes)
+test: test-cocotb-gates
+else
 test: test-jas test-rtl test-cocotb test-flow-config test-asm-rtl
+endif
 
 # ── the assembler tests ─────────────────────────────────────────────
 #
@@ -130,10 +181,10 @@ test-flow-config:
 test-cocotb:
 	@if python3 -c "import cocotb" 2>/dev/null; then \
 	    cd $(ROOT)/test && \
-	    CM=$$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
-	    export PYTHONPATH=$(ROOT)/test:$$PYTHONPATH && \
+	    CM=$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
+	    export PYTHONPATH=$(ROOT)/test:$PYTHONPATH && \
 	    rm -rf sim_build results.xml && \
-	    $(MAKE) -f $$CM/Makefile.sim \
+	    $(MAKE) -f $CM/Makefile.sim \
 	        SIM=icarus TOPLEVEL_LANG=verilog \
 	        VERILOG_SOURCES="$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_cocotb.v" \
 	        TOPLEVEL=tt_um_jane_street_cocotb MODULE=test \
@@ -141,6 +192,74 @@ test-cocotb:
 	    $(PYTHON) $(ROOT)/test/check_results.py results.xml; \
 	else \
 	    echo "SKIP  the cocotb test (no cocotb on this machine)"; \
+	fi
+
+# ── the gate-level cocotb test ─────────────────────────────────────
+#
+# THIS IS WHAT THE CI's gl_test JOB RUNS.
+#
+# The gl_test action copies the gate-level netlist to
+# test/gate_level_netlist.v and then runs `GATES=yes make` in test/.
+# So the Makefile has to understand GATES=yes, and before this it did
+# not: the CI's gl_test job would have run the RTL simulation and
+# called it a gate-level test, which is worse than not running it.
+#
+# The three pieces:
+#
+#   1. the patched cell models, because the models' delayed_ signals
+#      and notifier are driven by the specify block's timing checks,
+#      and an unsimulated model leaves every register X;
+#   2. the netlist, in place of the RTL;
+#   3. the SAME testbench, because a gate-level run that checks a
+#      different property says nothing about the RTL.
+#
+# The netlist provides a module named tt_um_jane_street, which is what
+# the testbench instantiates, so nothing else has to change.
+
+gate-cellmodels:
+	@if [ ! -f "$(GL_CELLMODELS)" ]; then \
+	    echo "SKIP  the gate-level test (no cell models at $(GL_CELLMODELS))"; \
+	    exit 0; \
+	fi; \
+	rm -rf "$(GL_PATCHED)" && mkdir -p "$(GL_PATCHED)" && \
+	$(PYTHON) $(ROOT)/test/patch_cell_models_for_sim.py \
+	    --in "$(GL_CELLMODELS)" --out "$(GL_PATCHED)/cells.v"
+
+# The Verilog sources for the simulation: the netlist and the cell
+# models instead of the RTL, or the RTL when GATES is not set.
+#
+# The primitive models come FIRST: the standard cells instantiate
+# PRIMITIVES -- ihp_dff_r, ihp_mux2, ihp_latch -- and those are
+# defined in a separate file. Without it, elaboration fails with
+# ~16,000 "Unknown module type" errors, one per primitive instance.
+gate-verilog-sources:
+	@if [ "$(GATES)" = "yes" ]; then \
+	    if [ ! -f "$(GATE_NETLIST)" ]; then \
+	        echo "FAIL  no gate-level netlist at $(GATE_NETLIST)"; \
+	        echo "      The CI's gl_test job copies it there; locally, set"; \
+	        echo "      GL_NETLIST to point at one."; \
+	        exit 1; \
+	    fi; \
+	    echo "$(GL_PRIMITIVES) $(GL_PATCHED)/cells.v $(GATE_NETLIST) $(ROOT)/test/tb_cocotb.v"; \
+	else \
+	    echo "$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_cocotb.v"; \
+	fi
+
+test-cocotb-gates: gate-cellmodels
+	@if python3 -c "import cocotb" 2>/dev/null; then \
+	    cd $(ROOT)/test && \
+	    CM=$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
+	    export PYTHONPATH=$(ROOT)/test:$PYTHONPATH && \
+	    rm -rf sim_build results.xml && \
+	    SRC=$($(MAKE) --no-print-directory gate-verilog-sources) && \
+	    $(MAKE) -f $CM/Makefile.sim \
+	        SIM=icarus TOPLEVEL_LANG=verilog \
+	        VERILOG_SOURCES="$SRC" \
+	        TOPLEVEL=tt_um_jane_street_cocotb MODULE=test \
+	        COMPILE_ARGS="-g2012" && \
+	    $(PYTHON) $(ROOT)/test/check_results.py results.xml; \
+	else \
+	    echo "SKIP  the gate-level cocotb test (no cocotb on this machine)"; \
 	fi
 
 # ── the chip pictures ──────────────────────────────────────────────
