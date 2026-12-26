@@ -54,7 +54,7 @@ higher layers. That is a PDK limitation, not a design defect, and it is
 recorded rather than hidden. The full picture, including what is **not**
 claimed, is in [docs/FLOW-STATUS.md](docs/FLOW-STATUS.md).
 
-The precheck has now been run on this repository
+The precheck has now been run on this repository, and it PASSES
 
 **This is stated here because the competition's submission bar is "a
 link to your public repository with their RTL, tests and a passing
@@ -62,20 +62,27 @@ GDS/precheck" -- and the precheck had never been run on this
 repository at all.** The `gds` job failed, and `precheck`, `gl_test` and
 `viewer` all `needs: gds`, so all three were skipped.
 
-It has now been run, locally, on the released artefacts:
+It has now been run on the current artefacts, with the precheck's own
+entry point, in the precheck's own container:
 
-| check | result |
-|---|---|
-| KLayout SG13CMOS5L DRC | **PASS** |
-| KLayout pin label overlapping drawing | PASS |
-| KLayout zero area | PASS |
-| Boundary check | PASS |
-| Cell name check | PASS |
-| Analog pin check | PASS |
-| Verilog syntax check | PASS |
-| KLayout Checks (forbidden layer) | FAIL: TopMetal1 |
-| Layer check | FAIL: the same finding |
-| Pin check | FAIL: the released LEF's format |
+```
+INFO: Precheck passed for /work/work/gds/tt_um_jane_street.gds! 🎉
+PRECHECK_RC=0
+```
+
+| check | released (`v1.0`) | **current** |
+|---|---|---|
+| KLayout SG13CMOS5L DRC | PASS | **PASS** |
+| KLayout pin label overlapping drawing | PASS | **PASS** |
+| KLayout zero area | PASS | **PASS** |
+| Boundary check | PASS | **PASS** |
+| Cell name check | PASS | **PASS** |
+| Analog pin check | PASS | **PASS** |
+| Verilog syntax check | PASS | **PASS** |
+| KLayout Checks (forbidden layer) | FAIL: TopMetal1 | **PASS** |
+| Layer check | FAIL: the same finding | **PASS** |
+| Pin check | FAIL: the released LEF's format | **PASS** |
+| **overall** | **fail** | **PASS** |
 
 The run took an hour and a half; the DRC alone is most of that, and
 it derives connectivity over a 64 MB GDS.
@@ -84,11 +91,12 @@ it derives connectivity over a 64 MB GDS.
 over the 64 MB released GDS -- all 29 tables, FEOL and BEOL both
 enabled -- and reported zero violations.
 
-What fails is the shuttle's *assembly* rules, and what the table above
-says about the released artefact is a statement about **the artefact**,
-not about the flow. The flow's config now says `FP_PDN_MULTILAYER = 0`,
-so the power grid is single-layer on Metal4 and the TopMetal1 finding
-is gone from the next build.
+What failed on the released artefact was the shuttle's *assembly* rules,
+and what the table above says about it is a statement about **the
+artefact**, not about the flow. The flow's config says
+`FP_PDN_MULTILAYER = 0`, so the power grid is single-layer on Metal4 and
+the TopMetal1 finding is gone -- the current GDS has **zero** TopMetal1
+shapes, against 767 in the released one.
 
 The one that is not resolved by config is the **pin check**, and it is
 about the released LEF rather than about the flow.
@@ -167,6 +175,58 @@ The measurements behind each of these are in
 [docs/FINDINGS-2026-12-26.md](docs/FINDINGS-2026-12-26.md).
 The CI job's own log is analysed in
 [docs/CI-FAILURE-48857041916.md](docs/CI-FAILURE-48857041916.md).
+
+### The 12 violations that were left, and what they were made of
+
+With the corner fixed, the run finished with **12 setup violations at
+the slow corner** instead of 17 — all of them from **one** startpoint,
+`g_engine[0].pc[5]`, the program counter's bit 5.
+
+The violating path is 46 cells, and **26 of them are buffers the
+resizer inserted itself**:
+
+| part of the path | cells | delay |
+|---|---|---|
+| wire-length repair buffers | **26** | **8.937 ns** |
+| fanout repair buffers | 4 | 1.355 ns |
+| clock tree | 5 | 1.346 ns |
+| **the design's own logic** | **11** | **3.230 ns** |
+
+The logic has 3.23 ns against a 17 ns budget. **The repair buffers are
+10.29 ns of the 19.78 ns arrival.**
+
+They come from one step. `repair_design` is told to keep every net under
+a wire-length cap, and OpenROAD computes the cap below which splitting a
+net makes the delay *worse*, and prints it:
+
+```
+[WARNING RSZ-0065] max wire length less than 4671u increases wire delays.
+```
+
+The cap was **200 µm** — forty-seven times below that. So the repair was
+told to split nets that were already short enough, and it did: **11,039
+buffers in 4,372 nets**. The net that starts the path spans 936 µm, and
+the repair cut it into twenty pieces of about 40 µm and drove each
+through a minimum-size buffer worth ~0.34 ns. The **released, passing**
+design has **none** of these buffers, and its worst interconnect in the
+whole design is 0.73 ns.
+
+And the 11,039 buffers bought almost nothing: Metal3's congestion units
+went **5,287 → 5,245** across the repair — slightly *better*.
+
+The cap is now **4,671 µm**, OpenROAD's own number, which is above every
+net in the design. Measured in the run with the fix:
+
+```
+before:  [INFO RSZ-0038] Inserted 11039 buffers in 4372 nets.
+after:   [INFO RSZ-0038] Inserted 39 buffers in 44 nets.
+```
+
+and the netlist's wire-length buffers went from **8,612 to 1**. The
+`pc[5]` net now drives three buffers directly instead of a 26-deep chain.
+
+The full measurement is in
+[docs/TIMING-12-VIOLATIONS.md](docs/TIMING-12-VIOLATIONS.md).
 
 ### Everything that moves is pinned
 
