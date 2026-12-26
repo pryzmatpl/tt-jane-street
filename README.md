@@ -77,6 +77,9 @@ It has now been run, locally, on the released artefacts:
 | Layer check | FAIL: the same finding |
 | Pin check | FAIL: the released LEF's format |
 
+The run took an hour and a half; the DRC alone is most of that, and
+it derives connectivity over a 64 MB GDS.
+
 **The die's geometry is clean.** The full `ihp-sg13cmos5l` DRC deck ran
 over the 64 MB released GDS -- all 29 tables, FEOL and BEOL both
 enabled -- and reported zero violations.
