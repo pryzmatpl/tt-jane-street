@@ -182,10 +182,10 @@ test-flow-config:
 test-cocotb:
 	@if python3 -c "import cocotb" 2>/dev/null; then \
 	    cd $(ROOT)/test && \
-	    CM=$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
-	    export PYTHONPATH=$(ROOT)/test:$PYTHONPATH && \
+	    CM=$$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
+	    export PYTHONPATH=$(ROOT)/test:$$PYTHONPATH && \
 	    rm -rf sim_build results.xml && \
-	    $(MAKE) -f $CM/Makefile.sim \
+	    $(MAKE) -f $$CM/Makefile.sim \
 	        SIM=icarus TOPLEVEL_LANG=verilog \
 	        VERILOG_SOURCES="$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_cocotb.v" \
 	        TOPLEVEL=tt_um_jane_street_cocotb MODULE=test \

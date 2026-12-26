@@ -66,3 +66,8 @@ tools/verify_gpu_router_image.sh
 
 # A commit-message scratch file, accidentally tracked in d5ed4df.
 .commitmsg.txt
+
+# The gate-level netlist, which the CI's gl_test job copies into the
+# test directory. It is 5 MB of run output, and it changes with every
+# build.
+test/gate_level_netlist.v
