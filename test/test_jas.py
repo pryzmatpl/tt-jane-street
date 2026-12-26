@@ -362,15 +362,22 @@ def test_the_host_can_override_a_symbol_the_included_file_defines():
         pytest.skip("uart.asm is not present")
 
     # 115200 baud at 60 MHz is 260.4 cycles per bit.
+    #
+    # The program is assembled through a REAL .include, from the
+    # programs directory, because that is the path the bug was in. A
+    # test that assembles uart.asm's lines inline would not go through
+    # do_include at all, and would pass whatever the include did.
     asm = jas.Assembler()
-    with open(uart) as f:
-        uart_lines = f.readlines()
-
-    jas.assemble_line(asm, ".equ uart_bit_period, 260\n", set())
-    jas.assemble_line(asm, ".equ uart_half_bit, 130\n", set())
     includes = set()
-    for line in uart_lines:
-        jas.assemble_line(asm, line, includes)
+
+    cwd = os.getcwd()
+    os.chdir(os.path.join(here, "..", "programs"))
+    try:
+        jas.assemble_line(asm, ".equ uart_bit_period, 260\n", includes)
+        jas.assemble_line(asm, ".equ uart_half_bit, 130\n", includes)
+        jas.assemble_line(asm, ".include uart.asm\n", includes)
+    finally:
+        os.chdir(cwd)
     jas.resolve_jumps(asm)
 
     delays = _delays(asm)
@@ -396,9 +403,13 @@ def test_the_included_file_still_works_on_its_own():
 
     asm = jas.Assembler()
     includes = set()
-    with open(uart) as f:
-        for line in f:
-            jas.assemble_line(asm, line, includes)
+
+    cwd = os.getcwd()
+    os.chdir(os.path.join(here, "..", "programs"))
+    try:
+        jas.assemble_line(asm, ".include uart.asm\n", includes)
+    finally:
+        os.chdir(cwd)
     jas.resolve_jumps(asm)
 
     delays = _delays(asm)
