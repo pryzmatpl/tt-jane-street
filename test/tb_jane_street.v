@@ -43,33 +43,26 @@ module tb_jane_street;
 
   reg rst_n = 1'b0;
 
-  tt_um_jane_street dut (
-      .ui_in  (ui_in),
-      .uo_out (uo_out),
-      .uio_in (uio_in),
-      .uio_out(uio_out),
-      .uio_oe (uio_oe),
-      .ena    (1'b1),
-      .clk    (clk),
-      .rst_n  (rst_n)
-  );
-
   // ── the host bus driver ────────────────────────────────────────
+  //
+  // EVERY SIGNAL HERE IS DECLARED BEFORE IT IS USED, AND THE ORDER
+  // MATTERS.
+  //
+  // `uio_in` and `host_dvalid` were both read by an assign above the
+  // point where they were declared, and `uio_in` is also read by the
+  // DUT instantiation. Verilog allows a declaration-after-use inside
+  // a module body, so some tools accepted it -- and Icarus does not:
+  //
+  //   error: Unable to bind wire/reg/memory `uio_in' in `tb_jane_street'
+  //   : A symbol with that name was declared here.
+  //          Check for declaration after use.
+  //
+  // so this testbench did not elaborate and the CI's `make` step
+  // failed with it. The same rule now applies to the chip's own RTL,
+  // where `engine_addr` had the same problem.
   reg [3:0] host_addr = 4'd0;
   reg [31:0] host_wdata = 32'd0;
   reg        host_we = 1'b0;
-
-  assign ui_in[0] = host_we;
-  assign ui_in[3:1] = host_addr[2:0];
-  // The 4th address bit rides on ui_in[4], one of the sampled-only
-  // protocol pins. The chip only reads those pins, so the host can
-  // drive one of them while it loads a program.
-  assign ui_in[4] = host_addr[3];
-  // HOST_DVALID rides on ui_in[7], one of the sampled-only protocol
-  // pins. It says "the data bus carries a payload nibble now", which
-  // is how the chip knows which cycles carry the payload.
-  assign ui_in[7] = host_dvalid;
-  assign ui_in[6:5] = 2'd0;
 
   // The host's data nibbles go onto the four bidirectional pins. While
   // the host is not reading, the chip leaves them alone.
@@ -83,6 +76,29 @@ module tb_jane_street;
   // uio_in[3:0] are the protocol pins, and the chip drives them, so
   // the host leaves them alone.
   wire [7:0] uio_in = {host_d, 4'd0};
+
+  tt_um_jane_street dut (
+      .ui_in  (ui_in),
+      .uo_out (uo_out),
+      .uio_in (uio_in),
+      .uio_out(uio_out),
+      .uio_oe (uio_oe),
+      .ena    (1'b1),
+      .clk    (clk),
+      .rst_n  (rst_n)
+  );
+
+  assign ui_in[0] = host_we;
+  assign ui_in[3:1] = host_addr[2:0];
+  // The 4th address bit rides on ui_in[4], one of the sampled-only
+  // protocol pins. The chip only reads those pins, so the host can
+  // drive one of them while it loads a program.
+  assign ui_in[4] = host_addr[3];
+  // HOST_DVALID rides on ui_in[7], one of the sampled-only protocol
+  // pins. It says "the data bus carries a payload nibble now", which
+  // is how the chip knows which cycles carry the payload.
+  assign ui_in[7] = host_dvalid;
+  assign ui_in[6:5] = 2'd0;
 
   // ── the write task ─────────────────────────────────────────────
   //

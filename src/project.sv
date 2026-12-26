@@ -149,8 +149,12 @@ module tt_um_jane_street (
   // 4 * 64 * 32 = 8192 flip-flops, which is what fits in a tile with
   // room to spare; see docs/AREA-BUDGET.md for the measurement.
 
-  logic [31:0] pio_pin_out;
-  logic [31:0] pio_pin_oe;
+  // The engine bank's pin vectors are exactly as wide as the pin
+  // count. They were 32 bits wide while the module's ports are
+  // PIN_COUNT bits, so Icarus reported "Padding 18 high bits of the
+  // expression" on every elaboration.
+  logic [PIN_COUNT-1:0] pio_pin_out;
+  logic [PIN_COUNT-1:0] pio_pin_oe;
   logic [31:0] pio_rdata;
   logic        pio_rvalid;
   logic        pio_irq;
