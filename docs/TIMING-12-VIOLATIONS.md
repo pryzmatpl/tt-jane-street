@@ -6,29 +6,38 @@ violations at `nom_slow_1p08V_125C` (worst slack -1.3196 ns, fmax
 
 ## The short version
 
-The design's logic is fast enough. **The critical path is 91 cells of
-which 59 are buffers the resizer inserted itself**, and those 59
-buffers carry 20.2 ns of a 17 ns clock period.
+The design's logic is fast enough. **The violating path is 46 cells of
+which 30 are buffers the resizer inserted itself**, and those 30
+buffers carry 10.3 ns of a 17 ns clock period.
 
 | part of the path | cells | delay |
 |---|---|---|
-| **repair buffers** (`wire*`, `max_length*`, `fanout*`) | **59** | **20.23 ns** |
-| clock tree | 15 | 3.88 ns |
-| actual logic | 17 | 4.89 ns |
+| **wire-length repair buffers** (`wire*`, `max_length*`) | **26** | **8.94 ns** |
+| fanout repair buffers (`fanout*`) | 4 | 1.36 ns |
+| clock tree | 5 | 1.35 ns |
+| actual logic | 11 | 3.23 ns |
 
-The logic is 4.89 ns against a 17 ns budget. **The design's own gates
-have more than three times the margin they need.** The violation is
-made entirely of the repair buffers.
+Measured on the path the flow reports as the violation — data arrival
+19.784 ns against a required 18.464 ns, slack **-1.3196 ns**.
+
+The logic is **3.23 ns** against a 17 ns budget. **The design's own
+gates have more than four times the margin they need.** The violation
+is made of the repair buffers: 10.29 ns of the 19.78 ns arrival is
+buffer delay the resizer added itself.
 
 ## Which step, and the chain
 
-The chain is visible by name in the STA report:
+The chain is visible by name in the STA report. The 26 wire-length
+buffers on the violating path, in order:
 
 ```
-fanout3885 -> wire15641 -> wire15640 -> wire15639 -> wire15638
-           -> wire15637 -> wire15636 -> wire15635 -> wire15634
-           -> wire15633 -> wire15632 -> fanout3877 -> max_length14322
-           -> fanout3876 -> wire12771 -> ...
+wire15641 -> wire15640 -> wire15639 -> wire15638 -> wire15637
+          -> wire15636 -> wire15635 -> wire15634 -> wire15633
+          -> wire15632 -> max_length14322 -> wire12771
+          -> wire8160  -> wire8159  -> wire8158  -> wire8157
+          -> wire8156  -> wire8155  -> wire8154  -> wire8153
+          -> wire8152  -> wire8151  -> wire8150  -> wire8149
+          -> wire8148  -> wire8147
 ```
 
 `wire*` and `max_length*` are the names OpenROAD gives the buffers
@@ -57,7 +66,7 @@ released:   (INTERCONNECT u_pio._49035_.Q hold8301.A (0.000:0.000:0.000))
 ```
 
 One buffer, zero delay. The new design drives the same register through
-59.
+a chain of them.
 
 ## Why the repair makes the timing WORSE
 
@@ -82,9 +91,9 @@ that into pieces shorter than the 200 µm cap. **It succeeds.** The net
 is cut into ~20 pieces of roughly 40 µm each.
 
 And each piece is now driven through a `sg13cmos5l_buf_1` — a minimum
-size buffer. Each contributes about **0.33 ns**. Twenty of them in
-series is 6.6 ns, and with the rest of the chain the path reaches
-17.18 ns.
+size buffer. Each contributes about **0.34 ns**. Twenty-six of them in
+series is 8.94 ns, and with the fanout buffers and the clock tree the
+path arrives at 19.78 ns against a 17 ns period.
 
 **So the repair bought back wire length and paid for it in delay.** The
 wire delay it removed was worth less than the buffer delay it added:
@@ -92,7 +101,7 @@ wire delay it removed was worth less than the buffer delay it added:
 ```
 one 936 um net, ~0.7 ns of wire delay
    ->
-twenty ~40 um nets, each through a buf_1, ~6.6 ns of buffer delay
+twenty-six ~40 um nets, each through a buf_1, 8.94 ns of buffer delay
 ```
 
 That is a bad trade, and it is why the path fails. The released
