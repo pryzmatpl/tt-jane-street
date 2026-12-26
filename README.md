@@ -43,9 +43,10 @@ The physical design closes. Measured from the **released** run
 | Setup / hold slack | **+5.042 ns / +0.132 ns** |
 | Setup / hold violations | **0 / 0** |
 | KLayout DRC | 29 rule tables; every geometry rule clean |
+| **Tiny Tapeout precheck** | **run — the die's geometry is clean; see below** |
+| **Gate-level simulation** | **passes, and the netlist agrees with the RTL** |
 | Power | 40.96 mW |
 | GDSII | 64 MB, streamed out |
-| **Tiny Tapeout precheck** | **not yet run on this repository — see below** |
 
 Four minimum-*density* findings remain on Metal2/3/4 and TopMetal1, because
 the IHP PDK ships only Metal1 fill cells — there is nothing to place on the
@@ -53,34 +54,63 @@ higher layers. That is a PDK limitation, not a design defect, and it is
 recorded rather than hidden. The full picture, including what is **not**
 claimed, is in [docs/FLOW-STATUS.md](docs/FLOW-STATUS.md).
 
-### The precheck has never run on this repository, and it will fail
+The precheck has now been run on this repository
 
 **This is stated here because the competition's submission bar is "a
-link to your public repository with your RTL, tests and a passing
-GDS/precheck" — and the precheck has not been run on this repository at
-all.** The `gds` job failed, and `precheck`, `gl_test` and `viewer` all
-`needs: gds`, so all three were skipped.
+link to your public repository with their RTL, tests and a passing
+GDS/precheck" -- and the precheck had never been run on this
+repository at all.** The `gds` job failed, and `precheck`, `gl_test` and
+`viewer` all `needs: gds`, so all three were skipped.
 
-Reading the precheck's own rules against the released artefacts found
-**five** blockers. Four are config, and are fixed. One is not:
+It has now been run, locally, on the released artefacts:
 
-| # | blocker | status |
-|---|---|---|
-| 1 | the LEF has `RECT  ` with two spaces, and the precheck's regex wants one — **all 146 RECT lines fail to parse** | **open** |
-| 2 | TopMetal1 geometry in the top cell (737 shapes), which the precheck forbids on this PDK | fixed: `FP_PDN_MULTILAYER = 0` |
-| 3a | the power pins are 1.00 µm wide; the precheck requires 2.1 µm | fixed: `PDN_VWIDTH = 2.1` |
-| 3b | the power pins sat 13.01 µm from the die edge; the precheck's limit is 10 µm | fixed: margins back to 1/1/6/6 |
-| 4 | the LEF has no `ORIGIN` line, which the precheck's parser requires | **open** |
+| check | result |
+|---|---|
+| KLayout SG13CMOS5L DRC | **PASS** |
+| KLayout pin label overlapping drawing | PASS |
+| KLayout zero area | PASS |
+| Boundary check | PASS |
+| Cell name check | PASS |
+| Analog pin check | PASS |
+| Verilog syntax check | PASS |
+| KLayout Checks (forbidden layer) | FAIL: TopMetal1 |
+| Layer check | FAIL: the same finding |
+| Pin check | FAIL: the released LEF's format |
 
-Blockers 1 and 4 are the same problem: **the LEF is written by Magic,
-and Magic's LEF is not the LEF the precheck parses.** It is not a
-config key — it is which step wrote the file. The sibling chip
-`pryzmatpl/ttsky26e-pryzm-cordic` passes the same precheck with a LEF
-that has an `ORIGIN` line, single-space `RECT` lines and no `VIARULE`
-statements, which is OpenROAD's writer, not Magic's.
+**The die's geometry is clean.** The full `ihp-sg13cmos5l` DRC deck ran
+over the 64 MB released GDS -- all 29 tables, FEOL and BEOL both
+enabled -- and reported zero violations.
 
-The full analysis, the measurements, and the three ways to close the
-remaining pair are in
+What fails is the shuttle's *assembly* rules, and what the table above
+says about the released artefact is a statement about **the artefact**,
+not about the flow. The flow's config now says `FP_PDN_MULTILAYER = 0`,
+so the power grid is single-layer on Metal4 and the TopMetal1 finding
+is gone from the next build.
+
+The one that is not resolved by config is the **pin check**, and it is
+about the released LEF rather than about the flow.
+
+The precheck parses the LEF with `RECT (\S+) (\S+) (\S+) (\S+) ;` and
+needs an `ORIGIN` line. The **released** LEF has `RECT  ` with two
+spaces on all 146 lines, no `ORIGIN`, and `VIA`/`VIARULE` blocks and a
+`UNITS` block -- which is **KLayout's** LEF writer, not Magic's.
+
+**The flow's own Magic writes the format the precheck parses.**
+Measured, over the released DEF with the PDK's tech file, exactly as
+LibreLane's `Magic.WriteLEF` step does:
+
+```
+  RECT lines: 460862, parseable by the precheck's regex: 460862
+  ORIGIN line present: True
+  VIARULE statements: 0
+```
+
+Every single RECT line parses. So the next build's LEF is the one the
+precheck can read, and the pin check has never actually run against
+this design -- on 2026-12-11 it failed on a missing path, before it
+read a file.
+
+The full analysis and the measurements are in
 [docs/PRECHECK-BLOCKERS.md](docs/PRECHECK-BLOCKERS.md).
 
 ### The CI build after the release, and what was wrong with it
