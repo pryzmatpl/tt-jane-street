@@ -405,6 +405,73 @@ one below.
 | `tools/check_tools_ref.py` | fixed to read a quoted YAML scalar |
 | `test/Makefile` | runs the power-pin guard |
 
+## The measurement that changes the conclusion
+
+**The flow's own Magic writes a LEF the precheck CAN parse.** Measured
+by running the flow image's Magic (8.3.706) over the released DEF, with
+the PDK's tech file, exactly as LibreLane's `Magic.WriteLEF` step does
+(`tools/probe_magic_lef.sh`):
+
+```
+=== the flow image's magic ===
+8.3.706
+
+=== the precheck's own rules, applied to it ===
+  RECT lines: 460862, parseable: 460862
+  ORIGIN line present: True
+  VIARULE statements: 0
+```
+
+**Every single one of 460,862 RECT lines parses**, the `ORIGIN` line is
+there, and there are no `VIARULE` statements.
+
+So the flow as it stands writes the right LEF. **The released LEF did
+not come from this flow's Magic.** It is a different writer:
+
+| | released `tt_um_jane_street.lef` | this flow's Magic | this flow's OpenROAD |
+|---|---|---|---|
+| `VERSION` | 5.8 | **5.7** | 5.8 |
+| `UNITS` block | **yes** | **no** | **yes** |
+| `NOWIREEXTENSIONATPIN` | absent | **present** | absent |
+| `ORIGIN` | **absent** | **present** | absent |
+| `VIARULE` statements | **4** | **0** | 0 |
+| `VIA` blocks | **4** | **0** | 0 |
+| RECT lines | 146 | 460,862 | 402 |
+| **parseable by the precheck** | **0 / 146** | **460,862 / 460,862** | 0 / 402 |
+| `RECT  ` (two spaces) | **all of them** | none | all of them |
+
+The released LEF has `VIA`/`VIARULE` blocks and a `UNITS` block, and it
+is `VERSION 5.8` — that is **KLayout's** LEF writer, not Magic's.
+(`VIA tt_um_jane_street_via1_2_1000_440_1_2_410_410` is KLayout's via
+naming, and KLayout writes `RECT  ` with two spaces.)
+
+**OpenROAD's writer is also wrong for this precheck** — its LEF has the
+same two-space `RECT` and no `ORIGIN` (`tools/probe_openroad_lef.sh`).
+So the earlier "substitute OpenROAD.WriteLEF" idea would not have
+worked either.
+
+**Magic is the one writer that produces what the precheck parses**, and
+the flow already uses it.
+
+### What this means
+
+**The released LEF is a pin-only LEF from a different writer.** It is
+12,464 bytes and it ends with `END LIBRARY`, so it is a complete file —
+but it is a *KLayout-written abstract* whose only contents are the pins,
+not Magic's 16 MB pin-only output.
+
+The released artefact therefore carries a LEF that the precheck cannot
+parse, and it was produced by a tool the flow does not use today. The
+current flow's Magic writes the format the precheck wants.
+
+**So blockers 1 and 4 are likely already fixed by the flow as it
+stands**, and the way to know is to read the LEF that the current run
+writes at its `Magic.WriteLEF` step, and then run the precheck over it.
+
+**This is the one thing that has to be measured, not argued.** The
+precheck has still never run on this repository, and until it does,
+"the LEF is fine" is a claim about a regex, not about a verdict.
+
 ## The one that is left
 
 **Blockers 1 and 4 are one problem: the LEF is written by Magic, and
