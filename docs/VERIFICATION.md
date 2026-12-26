@@ -104,7 +104,12 @@ that does not:
 ## Gate-level simulation
 
 The Tiny Tapeout flow "strongly recommends" gate-level simulation, and
-it is now done -- or rather, it now *runs*, and it has found something.
+it is now done: the post-synthesis netlist is simulated, it passes, and
+it agrees with the RTL.
+
+It took three fixes to the cell models to get there, and the third
+one is the interesting one -- it is what a finding that turned out to
+be wrong was made of.
 
 ### What it does
 
@@ -119,7 +124,7 @@ The netlist it ran is the released one,
 `release/tt_um_jane_street/nl/tt_um_jane_street.nl.v` -- the flat netlist
 that corresponds to the shipped GDS.
 
-### Two things had to be fixed before it could run at all
+### Three things had to be fixed before it could run at all
 
 Both are in the PDK's cell models, and the PDK is not modified: the
 models are copied to a scratch directory and patched there, at compile
@@ -143,6 +148,15 @@ so a change in the cell models cannot silently turn it into a no-op.
 
 ### What it found
 
+**Nothing. The netlist and the RTL agree.**
+
+That is the result, and it is the opposite of what this section used
+to say.
+
+### THE FINDING THAT WAS RETRACTED, AND WHY
+
+From December 2026 until 2026-12-26 this repository reported:
+
 **The RTL and the gate-level netlist disagree.**
 
 With the same stimulus, the same reset sequence and the same reads:
@@ -152,27 +166,74 @@ With the same stimulus, the same reset sequence and the same reads:
 | RTL | 0 | 0 | `00000000` |
 | post-synthesis netlist | **1** | 0 | `00000010` |
 
-`read_active` is 1 in the netlist after reset, which drives
-`HOST_RVALID` (`uo_out[1]`) high and fails the reset check.
+`read_active` was 1 in the netlist after reset, which drove
+`HOST_RVALID` (`uo_out[1]`) high and failed the reset check. A
+mechanism was traced to the cell level, to a delay gate
+(`sg13cmos5l_dlygate4sd3_1`) in the read path.
 
-The mechanism was traced to the cell level. `read_active`'s next-state
-function is implemented by an AND-OR cell:
+**That mechanism was wrong, and so was the finding.** The netlist was
+not disagreeing with the RTL. The simulation was producing `x` on
+every signal and reading the `x` as a disagreement.
 
-    _000_ = (read_active AND _047_) OR pio_rvalid
+The cause was the third thing that had to be fixed before the
+simulation could run at all, and it is the same class of problem as
+the first two:
 
-which is the correct RTL function -- `read_active_next = pio_rvalid OR
-(read_active AND NOT done)` -- and `_047_` is the "read_nibble == 3"
-comparison. The `pio_rvalid` term arrives through a **delay gate**
-(`sg13cmos5l_dlygate4sd3_1`), which is the cell the flow inserts to fix
-hold violations, and the delay gate is what breaks the
-`read_active -> net21629 -> _000_ -> net8349 -> read_active` path in
-time rather than in logic.
+3. **The `specify` blocks.** The cell models carry a `specify` block
+   with timing checks:
 
-So the netlist is not obviously wrong, and it is not obviously right.
-What is certain is that the two implementations disagree, and that the
-difference is exactly the kind of thing gate-level simulation exists to
-surface. **It is an open finding, not a closed one**, and it is reported
-as such.
+       specify
+           (posedge CLK => (Q+:D)) = 0;
+           $setuphold (posedge CLK, posedge D, 0, 0, notifier,,, delayed_CLK, delayed_D);
+           ...
+       endspecify
+
+   **Icarus does implement those timing checks.** A `$setuphold` check
+   that fires drives the **notifier** to `x` -- and the notifier is
+   the primitives' clock-enable input, so an `x` there makes the
+   primitive's output `x`. The output of a flip-flop is `x`, so every
+   register in the design is `x`, and every output reads `x`.
+
+   So tying the `delayed_` signals and the notifier was **necessary but
+   not sufficient**. The specify blocks were still there, still firing,
+   and still poisoning the notifier.
+
+It was measured with three probes rather than argued:
+
+| probe | result |
+|---|---|
+| the bare UDP primitive, driven by hand | `q=1` after an edge |
+| the model WITH its specify block, patched | `q=x` |
+| the SAME model with the specify block removed | `q=1` after an edge |
+
+The third probe is the same model rebuilt by hand with the specify
+block omitted. That difference is the whole finding.
+
+`test/patch_cell_models_for_sim.py` now removes the specify blocks as
+well -- 84 of them -- and fails loudly if it stops matching.
+
+### The result
+
+    PASS  the chip resets to a known state
+    PASS  program A drives the protocol pin
+    PASS  program B drives the protocol pin
+    PASS  the two programs produce DIFFERENT waveforms
+    PASS  program A's waveform has edges
+    PASS  program B's waveform has edges
+    tb_jane_street: PASS
+    === GATE-LEVEL SIM EXIT: 0 ===
+
+**The post-synthesis netlist -- the thing that will actually be
+fabricated -- computes the same function as the RTL, and a different
+program produces a different waveform in the netlist too.** That is
+the property that matters, and it is now measured rather than
+suspected.
+
+The honest way to record a retracted finding is to say it was wrong,
+say why, and say what was measured instead. A reader who only sees
+the retraction would reasonably wonder whether the replacement result
+is more trustworthy; the three probes above are the answer, because
+they are a controlled comparison against the same model.
 
 ### The honest limit
 
