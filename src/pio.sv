@@ -177,13 +177,23 @@ module jane_street_pio #(
   /* verilator lint_off UNUSEDPARAM */
   localparam [31:0] DELAY_MAX   = (1 << DELAY_W) - 1;
   /* verilator lint_on UNUSEDPARAM */
-  // The side-set mask is one bit per PIN, so it is exactly as wide as
-  // the pin vector. It was hardcoded to 15 while PIN_W was a
-  // parameter, which meant the two could disagree: a design with fewer
-  // than 15 pins would have had a mask wider than its pin vector, and
-  // a design with more would have had a mask too narrow to reach its
-  // own pins. Deriving it removes the possibility.
-  localparam [31:0] MASK_W      = PIN_W;
+  // The side-set mask register holds the WHOLE mask field of the
+  // auxiliary word, which is 15 bits wide (aux_word[29:15]).
+  //
+  // It is deliberately NOT tied to PIN_W. The mask is a FORMAT field:
+  // the format reserves 15 bits for it and 15 for the value, because
+  // it was designed for fifteen pins. The chip uses fourteen of them.
+  //
+  // If the register were narrowed to the pin count, a program that
+  // set the mask bit for the fifteenth pin would have that bit
+  // TRUNCATED on the way in -- silently, and with no error anywhere.
+  // The bit names no pin this chip has, so nothing is driven either
+  // way, but a format field that is silently truncated is exactly the
+  // kind of thing this repository's tests exist to catch.
+  //
+  // The pin vector is a different thing: PIN_W is the number of pins
+  // that EXIST, and it is what the chip drives.
+  localparam [31:0] MASK_W      = 15;
   // The stride between engines' register windows.
   //
   // The name is not STRIDE because STRIDE is a SystemVerilog
@@ -389,12 +399,23 @@ module jane_street_pio #(
   logic [PIN_W-1:0] pin_out_int;
   logic [PIN_W-1:0] pin_oe_int;
 
+  // The side-set mask is MASK_W bits -- the whole format field, 15 of
+  // them -- while the pin bus is PIN_W bits, the number of pins that
+  // EXIST. The mask is therefore SLICED to the pin count, and the bit
+  // for the fifteenth pin is dropped.
+  //
+  // That is deliberate, and the drop is visible here rather than
+  // happening by accident in a width-converting OR. The chip has
+  // fourteen pins; a program that names a fifteenth drives nothing,
+  // which is the same as not naming one at all.
+  localparam [31:0] PIN_MASK_W = (MASK_W < PIN_W) ? MASK_W : PIN_W;
+
   always_comb begin
     pin_out_int = '0;
     pin_oe_int  = '0;
     for (int e = 0; e < NUM_ENGINES; e++) begin
-      pin_out_int = pin_out_int | (side_val_rd[e] & side_mask_rd[e]);
-      pin_oe_int  = pin_oe_int  | side_mask_rd[e];
+      pin_out_int = pin_out_int | (side_val_rd[e] & side_mask_rd[e][PIN_MASK_W-1:0]);
+      pin_oe_int  = pin_oe_int  | side_mask_rd[e][PIN_MASK_W-1:0];
     end
   end
 

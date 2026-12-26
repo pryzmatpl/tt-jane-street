@@ -66,8 +66,78 @@ mask_hi, mask_lo = (int(x) for x in
 op_hi, op_lo = (int(x) for x in
                 re.search(r"assign op = ir\[(\d+):(\d+)\];", PIO).groups())
 
-mask_w = int(re.search(r"localparam \[31:0\] MASK_W\s*=\s*(\d+);", PIO).group(1))
+def _resolve_width(name, text):
+    """The value of a width parameter or localparam, as the CHIP uses it.
+
+    A width may be written as a literal, or in terms of another
+    parameter. The value that matters is the one the CHIP uses, so the
+    instantiation is consulted before the module's own default --
+    PIN_W's default is 32 while the chip overrides it with its own
+    PIN_COUNT, and checking the default would be checking a number
+    the design does not use.
+    """
+    # A parameter in a parameter LIST ends with a comma, and a
+    # localparam in a body ends with a semicolon. The ports use
+    # `input wire [NAME-1:0]`, which a naive pattern would also
+    # match, so the terminator matters.
+    # A PARAMETER is overridden at the instantiation, so the
+    # instantiation is the authority for it. A LOCALPARAM cannot be
+    # overridden, so its own declaration is the authority.
+    if re.search(r"parameter\s+int\s+%s\s*=" % re.escape(name), text):
+        pm = re.search(
+            r"\.%s\s*\(\s*([^)]+)\)" % re.escape(name), PROJ)
+        if pm:
+            value = pm.group(1).strip()
+            if value.isdigit():
+                return int(value)
+            lm = re.search(
+                r"localparam\s+\[[^\]]+\]\s+%s\s*=\s*(\d+);"
+                % re.escape(value), PROJ)
+            if lm:
+                return int(lm.group(1))
+            raise SystemExit(
+                "cannot resolve %s = %s in src/project.sv" % (name, value))
+        m = re.search(
+            r"parameter\s+int\s+%s\s*=\s*([^,;]+)" % re.escape(name), text)
+        if not m:
+            return None
+        expr = m.group(1).strip()
+        return int(expr) if expr.isdigit() else None
+
+    m = re.search(
+        r"localparam\s+\[[^\]]+\]\s+%s\s*=\s*([^;]+);" % re.escape(name),
+        text)
+    if not m:
+        return None
+    expr = m.group(1).strip()
+    if expr.isdigit():
+        return int(expr)
+    pm = re.search(r"\.%s\s*\(\s*([^)]+)\)" % re.escape(expr), PROJ)
+    if pm:
+        value = pm.group(1).strip()
+        if value.isdigit():
+            return int(value)
+        lm = re.search(
+            r"localparam\s+\[[^\]]+\]\s+%s\s*=\s*(\d+);" % re.escape(value),
+            PROJ)
+        if lm:
+            return int(lm.group(1))
+    dm = re.search(r"parameter\s+int\s+%s\s*=\s*(\d+)" % re.escape(expr), PIO)
+    if dm:
+        return int(dm.group(1))
+    raise SystemExit(f"cannot resolve {name} = {expr}")
+
+
+mask_w = _resolve_width("MASK_W", PIO)
+if mask_w is None:
+    raise SystemExit("no MASK_W found in src/pio.sv")
+
 pin_count = int(re.search(r"localparam \[31:0\] PIN_COUNT\s*=\s*(\d+);", PROJ).group(1))
+
+# The pin vector's width, resolved through the instantiation.
+pin_w = _resolve_width("PIN_W", PIO)
+if pin_w is None:
+    raise SystemExit("no PIN_W found in src/pio.sv")
 
 print("the RTL's instruction word")
 print(f"  opcode   ir[{op_hi}:{op_lo}]")
@@ -126,6 +196,25 @@ check("the side-set mask survives",
 check("the side-set value survives",
       (a & ((1 << mask_lo) - 1)) == 0x7FFF,
       f"value 0x7FFF -> aux_word[{mask_lo - 1}:0]")
+
+# The RTL's mask register is MASK_W bits wide. The aux word carries a
+# FIFTEEN-bit mask (aux_word[29:15]), so if MASK_W were smaller than
+# 15, the bits above MASK_W would be TRUNCATED when the mask is
+# stored -- silently dropping the pins the program named.
+#
+# The chip uses 14 pins, so a mask bit for pin 14 is the one that
+# would be lost. That is the bit that matters, and it is exactly the
+# one a program naming "the fifteenth pin" would set.
+check("the RTL's mask register is wide enough for the assembler's mask",
+      mask_w >= 15,
+      f"MASK_W={mask_w}, the aux word's mask field is 15 bits wide")
+
+check("the RTL's mask register is wide enough for every pin",
+      mask_w >= pin_count,
+      f"MASK_W={mask_w}, PIN_COUNT={pin_count}")
+check("the side-set value register is wide enough for every pin",
+      pin_w >= pin_count,
+      f"PIN_W={pin_w}, PIN_COUNT={pin_count}")
 
 # ── the pin map ────────────────────────────────────────────────────────
 
