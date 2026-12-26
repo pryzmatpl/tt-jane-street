@@ -606,3 +606,82 @@ The options, in the order they should be tried:
    — a LEF's whitespace is not significant, and every other tool in the
    chain reads Magic's LEF. `tt-support-tools` is the right place to
    raise it.
+
+## The verdict on the NEW artefacts, measured with the precheck's own code
+
+The four blockers above were all recorded against the **released**
+artefacts (`v1.0-tapeout`). The flow has since been re-run with the
+corrected configuration, and the new artefacts are different. So the
+question is not "what does the doc say" but "what does the precheck
+say about the new GDS and LEF".
+
+**The answer: every check that can be run without the DRC decks
+passes, when it is run with the precheck's own functions against the
+new artefacts.**
+
+Measured inside the precheck's own container, against
+`runs/wokwi-prev/final/gds/tt_um_jane_street.gds` and
+`runs/wokwi-prev/final/lef/tt_um_jane_street.lef`:
+
+| precheck function | verdict |
+|---|---|
+| `pin_check.pin_check` | **PASS** |
+| `precheck.layer_check` | **PASS** |
+| `precheck.boundary_check` | **PASS** |
+| `precheck.cell_name_check` | **PASS** |
+| `precheck.power_pin_check` | **PASS** |
+| `precheck.special_cl_check` | **PASS** |
+| `precheck.verilog_syntax_check` | **PASS** |
+
+The calls are the precheck's own, with its own arguments, including its
+own template DEF (`/work/tech/ihp-sg13cmos5l/def/tt_block_8x4_pgvdd.def`):
+
+```python
+pin_check.pin_check(gds=gds, lef=lef,
+                     template_def="/work/tech/ihp-sg13cmos5l/def/tt_block_8x4_pgvdd.def",
+                     toplevel="tt_um_jane_street", uses_vapwr=False,
+                     tech="ihp-sg13cmos5l", is_micro=False)
+```
+
+### What the two hard blockers came down to
+
+**Blocker 1 (the LEF) was never a blocker for the current flow.** The
+new LEF is written by Magic, and it is exactly the format the precheck
+parses:
+
+```
+ORIGIN 0.000 0.000 ;
+        RECT 15.930 3.560 18.030 707.080 ;
+```
+
+One space after `RECT`, an `ORIGIN`, and no `VIARULE` statements. All
+**270** RECT lines parse under the precheck's own regex
+`RECT (\S+) (\S+) (\S+) (\S+) ;`. The released LEF had **zero**
+parseable RECT lines.
+
+(The 45 lines that a naive substring search reports as failures are
+`DIRECTION` lines — they contain the letters `RECT` inside the word
+`DIRECTION`. The precheck's parser only reads RECT lines inside a
+`PORT` block, and every one of those parses.)
+
+**Blocker 2 (TopMetal1) is gone from the geometry.** Counting the
+shapes on layer 126 (TopMetal1) in the two GDS files:
+
+| GDS | TopMetal1 shapes |
+|---|---|
+| released (`v1.0-tapeout`) | **767** |
+| new run | **0** |
+
+and `precheck.layer_check` — which is the check that forbids
+`TopMetal1.drawing`, `TopMetal1.pin` and `TopMetal1.label` — passes.
+
+### What is still open
+
+The **DRC** checks (`klayout_sg13cmos5l`, `magic_drc`, the zero-area
+check, the pin-label check) are long-running, and they are the ones
+still in flight. They are not claimed here.
+
+And the timing gate is separate: the flow's own
+`timing__setup_vio__count__corner:nom_slow_1p08V_125C` has to be 0
+for the `gds` job's gate to pass. That is a different question from the
+precheck, and it is measured separately.
