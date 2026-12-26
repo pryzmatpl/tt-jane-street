@@ -141,6 +141,7 @@ PDK_ROOT ?= /home/runner/pdk
 test-flow-config:
 	@$(PYTHON) $(ROOT)/tools/check_tools_ref.py
 	@$(PYTHON) $(ROOT)/tools/check_pinned_actions.py
+	@$(PYTHON) $(ROOT)/tools/fix_makefile_dollars.py --check
 	@if [ -f "$(TOOLS_REF)/tech.py" ]; then \
 	    $(PYTHON) $(ROOT)/tools/check_config_merge.py --tools "$(TOOLS_REF)"; \
 	else \
@@ -252,13 +253,13 @@ GL_SOURCES = sh -c 'if [ "$(GATES)" = "yes" ]; then \
 test-cocotb-gates: gate-cellmodels
 	@if python3 -c "import cocotb" 2>/dev/null; then \
 	    cd $(ROOT)/test && \
-	    CM=$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
-	    export PYTHONPATH=$(ROOT)/test:$PYTHONPATH && \
+	    CM=$$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
+	    export PYTHONPATH=$(ROOT)/test:$$PYTHONPATH && \
 	    rm -rf sim_build results.xml && \
-	    SRC=$($(GL_SOURCES)) && \
-	    $(MAKE) -f $CM/Makefile.sim \
+	    SRC=$$($(GL_SOURCES)) && \
+	    $(MAKE) -f $$CM/Makefile.sim \
 	        SIM=icarus TOPLEVEL_LANG=verilog \
-	        VERILOG_SOURCES="$SRC" \
+	        VERILOG_SOURCES="$$SRC" \
 	        TOPLEVEL=tt_um_jane_street_cocotb MODULE=test \
 	        COMPILE_ARGS="-g2012" && \
 	    $(PYTHON) $(ROOT)/test/check_results.py results.xml; \
