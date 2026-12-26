@@ -2,26 +2,30 @@
 #
 # WHY THIS IMAGE
 #
-# The precheck needs four things:
+# The precheck needs:
 #
-#   1. klayout, >= 0.30.8 -- the gf180mcu rule-framework DRC deck uses
-#      LayoutToNetlist#copy, which older KLayout lacks;
-#   2. gdstk, to read the GDS;
-#   3. yowasp-yosys, for the Verilog syntax check;
-#   4. magic-vlsi, for the "Magic LEF read" check.
+#   1. the klayout BINARY -- the precheck shells out to it
+#      ("klayout -b -r <script>"), so the Python module alone is not
+#      enough;
+#   2. klayout >= 0.30.8, because the gf180mcu rule-framework DRC
+#      deck uses LayoutToNetlist#copy, which older KLayout lacks;
+#   3. gdstk, to read the GDS;
+#   4. yowasp-yosys, for the Verilog syntax check;
+#   5. magic-vlsi, for the "Magic LEF read" check.
 #
-# The CI installs all four with Nix. The base image here is the
-# CI-replica image -- the one the CI's own flow runs in -- because it
-# has yowasp-yosys, which the plain flow image does not:
+# The CI installs all five with Nix. Here they come from three places,
+# because no single base image has all of them:
 #
-#   ERROR  Verilog syntax check
-#   Fail: [Errno 2] No such file or directory: 'yowasp-yosys'
+#   * the FLOW image has the real klayout binary (0.30.14) and
+#     magic-vlsi (8.3.706);
+#   * the CI-replica image has yowasp-yosys, which the flow image does
+#     not -- without it the precheck's Verilog syntax check fails with
+#     "No such file or directory: 'yowasp-yosys'";
+#   * pip supplies the klayout Python module and gdstk, which the
+#     precheck also imports directly.
 #
-# klayout and gdstk are pip packages, and the CI-replica image has a
-# working pip, so they install straight in:
-#
-#   klayout 0.30.14
-#   gdstk   0.9.52
+# So the image is the CI-replica image, plus the flow image's klayout
+# binary and its libraries, plus pip for the Python packages.
 #
 # Magic is NOT installed, and does not need to be: the "Magic LEF
 # read" check is gated on the tech being in tech_lef, and
@@ -46,9 +50,42 @@
 #   bash tools/run_precheck.sh
 FROM tt-ci-repro:full
 
+# The layout tool's Python module and the GDS reader.
 RUN pip install --no-cache-dir \
         "klayout>=0.30.8,<0.31.0" \
         "gdstk==0.9.52" \
-        "numpy==1.26.4" \
-    && python3 -c "import gdstk, klayout, numpy; print('gdstk', gdstk.__version__, '| klayout', klayout.__version__, '| numpy', numpy.__version__)" \
+        "numpy==1.26.4"
+
+# The layout tool's BINARY, and the libraries it needs, copied out of
+# the flow image.
+#
+# The binary is copied rather than symlinked because the nix store
+# paths it refers to are absolute, and a symlink into a store path
+# that is not mounted would be a dangling symlink.
+COPY --from=ghcr.io/librelane/librelane:3.1.0rc1 /nix/store/jj55gqq8njrmm2dyl350szai98xpv441-klayout-0.30.14/bin/klayout /usr/local/bin/klayout
+COPY --from=ghcr.io/librelane/librelane:3.1.0rc1 /nix/store/jj55gqq8njrmm2dyl350szai98xpv441-klayout-0.30.14/lib /opt/klayout-lib
+
+# The libraries the layout tool links against, and the ones the GDS
+# reader's extension module links against.
+#
+# They are resolved by GLOB and not written down, because a nix store
+# path is a hash: it changes whenever the image's nixpkgs pin moves,
+# and an image that fails to build because a hash moved is an image
+# that stops working for no reason.
+RUN KLIB="$(ls -d /nix/store/*-klayout-*/lib 2>/dev/null | head -1)" \
+    && ZLIB="$(ls -d /nix/store/*-zlib-[0-9]*/lib 2>/dev/null | head -1)" \
+    && STDCXX="$(ls -d /nix/store/*-gfortran-*-lib/lib 2>/dev/null | head -1)" \
+    && GCC="$(ls -d /nix/store/*-gcc-*-libgcc/lib 2>/dev/null | head -1)" \
+    && QT="$(ls -d /nix/store/*-qtbase-*/lib 2>/dev/null | head -1)" \
+    && echo "klayout lib: $KLIB" \
+    && mkdir -p /opt/eda-lib \
+    && for d in "$KLIB" "$ZLIB" "$STDCXX" "$GCC" "$QT"; do \
+         [ -n "$d" ] && cp -a "$d"/. /opt/eda-lib/ 2>/dev/null || true; \
+       done \
+    && ls /opt/eda-lib | head -5
+
+ENV LD_LIBRARY_PATH=/opt/eda-lib:/opt/klayout-lib
+
+RUN python3 -c "import gdstk, klayout, numpy; print('gdstk', gdstk.__version__, '| klayout module', klayout.__version__, '| numpy', numpy.__version__)" \
+    && klayout -v 2>&1 | head -1 \
     && command -v yowasp-yosys
