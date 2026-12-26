@@ -290,6 +290,18 @@ def test_an_undefined_label_is_refused():
         jas.resolve_jumps(asm)
 
 
+def _delays(asm):
+    """Every non-zero delay in an assembled program.
+
+    asm.words is a DICT -- address to word -- so iterating it yields
+    the ADDRESSES, not the words. A test that iterates it directly
+    reads the addresses as if they were instruction words, and every
+    delay comes out zero.
+    """
+    words = asm.words.values() if isinstance(asm.words, dict) else asm.words
+    return {(w >> 8) & 0xFFFF for w in words if ((w >> 8) & 0xFFFF)}
+
+
 # ── the example programs ──────────────────────────────────────────────
 
 @pytest.mark.parametrize("name", ["demo", "uart", "spi", "i2c"])
@@ -361,7 +373,7 @@ def test_the_host_can_override_a_symbol_the_included_file_defines():
         jas.assemble_line(asm, line, includes)
     jas.resolve_jumps(asm)
 
-    delays = {(w >> 8) & 0xFFFF for w in asm.words if ((w >> 8) & 0xFFFF)}
+    delays = _delays(asm)
     assert 260 in delays, (
         "the host's .equ was overwritten by the included file's: "
         f"the delays are {sorted(delays)}"
@@ -389,7 +401,7 @@ def test_the_included_file_still_works_on_its_own():
             jas.assemble_line(asm, line, includes)
     jas.resolve_jumps(asm)
 
-    delays = {(w >> 8) & 0xFFFF for w in asm.words if ((w >> 8) & 0xFFFF)}
+    delays = _delays(asm)
     assert 6250 in delays, (
         f"uart.asm on its own does not use its own bit period: {sorted(delays)}"
     )
