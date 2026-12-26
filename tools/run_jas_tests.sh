@@ -18,4 +18,4 @@ PY
   exit 0
 fi
 
-python3 -m pytest test/test_jas.py -q 2>&1 | tail -14
+python3 -m pytest test/test_jas.py -q -p no:cacheprovider 2>&1 | tail -30
