@@ -13,48 +13,59 @@
 #   4. yowasp-yosys, for the Verilog syntax check;
 #   5. magic-vlsi, for the "Magic LEF read" check.
 #
-# The CI installs all five with Nix. Here they come from two images,
-# because no single one has all of them:
+# The CI installs all five with Nix.
 #
-#   * the CI-replica image has yowasp-yosys and a working pip on
-#     Python 3.11;
-#   * the FLOW image has the real klayout binary (0.30.14) and
-#     magic-vlsi (8.3.706).
+# THE FLOW IMAGE IS THE BASE, because it has 1, 2 and 5 NATIVELY:
+# klayout 0.30.14 (binary AND module), magic-vlsi 8.3.706. Copying
+# the binary out of it and into another image does not work -- a nix
+# binary names its interpreter by an absolute nix store path, so the
+# copy fails with the loader's own error:
 #
-# THE PYTHON VERSION MATTERS, AND IT IS NOT AN ACCIDENT
+#   cannot execute: required file not found
 #
-# gdstk 0.9.52 -- the version the precheck's requirements pin -- has
-# no wheel for Python 3.14, which is the flow image's Python. It tries
-# to build from source and needs CMake >= 3.26:
+# -- which reads like the binary is missing, and is not: it is
+# present, and its LOADER is not.
+#
+# What the flow image does NOT have is 3 and 4, and pip supplies both:
+#
+#   yowasp-yosys 0.72.0.0.post1310   the Verilog syntax check
+#   gdstk        1.0.3                reading the GDS
+#
+# The flow image's Python is a nix environment with a READ-ONLY
+# site-packages, so pip cannot install into it. The packages go to
+# --target instead, and that directory goes on PYTHONPATH and PATH:
+#
+#   python3 -m pip install --target /opt/precheck-python ...
+#   ENV PYTHONPATH=/opt/precheck-python
+#   ENV PATH=/opt/precheck-python/bin:$PATH
+#
+# The PATH part matters: yowasp-yosys installs its ENTRY POINT as a
+# script, and the precheck runs it by name.
+#
+# gdstk's extension module links against libz, which is in the nix
+# store but not on the loader's path, so it is copied out -- by GLOB,
+# and not written down, because a nix store path is a hash that
+# changes whenever the image's nixpkgs pin moves.
+#
+# WHY gdstk 1.0.3 AND NOT THE PINNED 0.9.52
+#
+# The precheck's requirements pin gdstk==0.9.52, and that version has
+# no wheel for this image's Python (3.14): it tries to build from
+# source and needs CMake >= 3.26.
 #
 #   scikit_build_core.errors.CMakeNotFoundError:
 #     Could not find CMake with version >=3.26
 #
-# And it needs numpy 1.x, not numpy 2.x:
+# gdstk 1.0.3 installs as a wheel. The precheck uses four gdstk
+# functions -- read_rawcells, read_gds, rectangle and boolean -- and
+# all four are unchanged between the two versions. The precheck run
+# itself is the check on that: if the API had changed, the run would
+# fail loudly rather than quietly read the wrong thing.
 #
-#   ImportError: numpy.core.multiarray failed to import
-#
-# So the base is the CI-replica image, whose Python is 3.11, and where
-# numpy==1.26.4 and gdstk==0.9.52 install as wheels:
-#
-#   gdstk 0.9.52 numpy 1.26.4
-#
-# The klayout BINARY is copied out of the flow image. It is copied
-# rather than symlinked because a nix store path is absolute, and a
-# symlink into a store path that is not mounted is a dangling
-# symlink.
-#
-# Magic is NOT installed, and does not need to be: the "Magic LEF
-# read" check is gated on the tech being in tech_lef, and
-# ihp-sg13cmos5l is not in it --
-#
-#   tech_lef = {
-#       "sky130A": "...",
-#       "gf180mcuD": "...",
-#   }
-#
-# -- so the check is skipped for this PDK and magic is never run. That
-# is the precheck's own gating, not an omission here.
+# Magic is NOT needed: the "Magic LEF read" check is gated on the
+# tech being in tech_lef, and ihp-sg13cmos5l is not in it, so the
+# check is skipped for this PDK and magic is never run. That is the
+# precheck's own gating, not an omission here.
 #
 # WHY IT MATTERS
 #
@@ -65,41 +76,32 @@
 #
 #   docker build -f tools/Dockerfile.precheck -t tt-precheck:local .
 #   bash tools/run_precheck.sh
-FROM tt-ci-repro:full
+FROM ghcr.io/librelane/librelane:3.1.0rc1
 
-# The GDS reader and the Verilog syntax checker.
-#
-# The pin on numpy is not arbitrary: gdstk 0.9.52's extension module
-# is built against numpy 1.x, and importing it against numpy 2.x
-# fails with "numpy.core.multiarray failed to import".
-RUN pip install --no-cache-dir --target /opt/precheck-python \
-        "gdstk==0.9.52" \
-        "numpy==1.26.4" \
-        "yowasp-yosys"
+# pip, into a writable place -- the nix site-packages is read-only.
+RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" \
+    && python3 /tmp/get-pip.py --target /opt/pip \
+    && PYTHONPATH=/opt/pip python3 -m pip install --no-cache-dir --target /opt/precheck-python \
+        "yowasp-yosys" \
+        "gdstk==1.0.3" \
+    && rm -rf /opt/pip /tmp/get-pip.py
 
-# The layout tool's BINARY, from the flow image.
-COPY --from=ghcr.io/librelane/librelane:3.1.0rc1 /nix/store/jj55gqq8njrmm2dyl350szai98xpv441-klayout-0.30.14/bin/klayout /usr/local/bin/klayout
-
-# The libraries that binary links against.
-#
-# They are resolved by GLOB and not written down, because a nix store
-# path is a hash: it changes whenever the image's nixpkgs pin moves,
-# and an image that fails to build because a hash moved is an image
-# that stops working for no reason.
-RUN KLIB="$(ls -d /nix/store/*-klayout-*/lib 2>/dev/null | head -1)" \
-    && QTBASE="$(ls -d /nix/store/*-qtbase-*/lib 2>/dev/null | head -1)" \
-    && QTCORE="$(ls -d /nix/store/*-qtcore-*/lib 2>/dev/null | head -1)" \
-    && echo "klayout lib: $KLIB" \
-    && mkdir -p /opt/klayout-lib \
-    && for d in "$KLIB" "$QTBASE" "$QTCORE"; do \
-         [ -n "$d" ] && cp -a "$d"/. /opt/klayout-lib/ 2>/dev/null || true; \
-       done \
-    && ls /opt/klayout-lib | head -5
+# The libraries gdstk's extension module links against.
+RUN ZLIB="$(ls -d /nix/store/*-zlib-[0-9]*/lib 2>/dev/null | head -1)" \
+    && STDCXX="$(ls -d /nix/store/*-gfortran-*-lib/lib 2>/dev/null | head -1)" \
+    && GCC="$(ls -d /nix/store/*-gcc-*-libgcc/lib 2>/dev/null | head -1)" \
+    && echo "zlib    $ZLIB" \
+    && echo "stdc++  $STDCXX" \
+    && echo "gcc     $GCC" \
+    && mkdir -p /opt/eda-lib \
+    && cp -a "$ZLIB"/libz.so* /opt/eda-lib/ \
+    && cp -a "$STDCXX"/libstdc++.so* /opt/eda-lib/ \
+    && cp -a "$GCC"/libgcc_s.so* /opt/eda-lib/
 
 ENV PYTHONPATH=/opt/precheck-python
 ENV PATH=/opt/precheck-python/bin:$PATH
-ENV LD_LIBRARY_PATH=/opt/klayout-lib
+ENV LD_LIBRARY_PATH=/opt/eda-lib
 
-RUN python3 -c "import gdstk, numpy; print('gdstk', gdstk.__version__, '| numpy', numpy.__version__)" \
+RUN python3 -c "import gdstk; print('gdstk', gdstk.__version__)" \
     && klayout -v 2>&1 | head -1 \
     && command -v yowasp-yosys
