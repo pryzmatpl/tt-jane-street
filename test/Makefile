@@ -232,18 +232,22 @@ gate-cellmodels:
 # PRIMITIVES -- ihp_dff_r, ihp_mux2, ihp_latch -- and those are
 # defined in a separate file. Without it, elaboration fails with
 # ~16,000 "Unknown module type" errors, one per primitive instance.
-gate-verilog-sources:
-	@if [ "$(GATES)" = "yes" ]; then \
-	    if [ ! -f "$(GATE_NETLIST)" ]; then \
-	        echo "FAIL  no gate-level netlist at $(GATE_NETLIST)"; \
-	        echo "      The CI's gl_test job copies it there; locally, set"; \
-	        echo "      GL_NETLIST to point at one."; \
-	        exit 1; \
-	    fi; \
-	    echo "$(GL_PRIMITIVES) $(GL_PATCHED)/cells.v $(GATE_NETLIST) $(ROOT)/test/tb_cocotb.v"; \
-	else \
-	    echo "$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_cocotb.v"; \
-	fi
+#
+# This is a make VARIABLE holding a shell command rather than a
+# target, because the value has to be captured and passed to the
+# simulation as ONE argument -- and a target's recipe is a separate
+# shell from the one that runs the simulation.
+GL_SOURCES = sh -c 'if [ "$(GATES)" = "yes" ]; then \
+        if [ ! -f "$(GATE_NETLIST)" ]; then \
+            echo "FAIL  no gate-level netlist at $(GATE_NETLIST)" >&2; \
+            echo "      The CI gl_test job copies it there; locally, set" >&2; \
+            echo "      GL_NETLIST to point at one." >&2; \
+            exit 1; \
+        fi; \
+        echo "$(GL_PRIMITIVES) $(GL_PATCHED)/cells.v $(GATE_NETLIST) $(ROOT)/test/tb_cocotb.v"; \
+    else \
+        echo "$(ROOT)/src/project.sv $(ROOT)/src/pio.sv $(ROOT)/test/tb_cocotb.v"; \
+    fi'
 
 test-cocotb-gates: gate-cellmodels
 	@if python3 -c "import cocotb" 2>/dev/null; then \
@@ -251,7 +255,7 @@ test-cocotb-gates: gate-cellmodels
 	    CM=$($(PYTHON) $(ROOT)/test/cocotb_makefiles.py) && \
 	    export PYTHONPATH=$(ROOT)/test:$PYTHONPATH && \
 	    rm -rf sim_build results.xml && \
-	    SRC=$($(MAKE) --no-print-directory gate-verilog-sources) && \
+	    SRC=$($(GL_SOURCES)) && \
 	    $(MAKE) -f $CM/Makefile.sim \
 	        SIM=icarus TOPLEVEL_LANG=verilog \
 	        VERILOG_SOURCES="$SRC" \

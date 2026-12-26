@@ -40,7 +40,7 @@ docker run --rm \
   tt-test:local -lc '
     set -uo pipefail
     cd /work/test
-    cp '"$NETLIST"' /work/test/gate_level_netlist.v
+    cp /work/test/gate_level_netlist.v /tmp/gl-netlist.v
     rm -f tb.vcd tb.fst results.xml
     make clean
     GATES=yes make PDK_ROOT=/pdk
