@@ -89,6 +89,7 @@ PDK_ROOT ?= /home/runner/pdk
 
 test-flow-config:
 	@$(PYTHON) $(ROOT)/tools/check_tools_ref.py
+	@$(PYTHON) $(ROOT)/tools/check_pinned_actions.py
 	@if [ -f "$(TOOLS_REF)/tech.py" ]; then \
 	    $(PYTHON) $(ROOT)/tools/check_config_merge.py --tools "$(TOOLS_REF)"; \
 	else \
