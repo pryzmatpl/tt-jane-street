@@ -113,19 +113,34 @@ WANTED_POST_GRT_DESIGN_REPAIR = 1
 
 # The wire-length cap for the post-global-routing repair.
 #
-# 200 um is the MEASURED cut. The net-span distribution of THIS design,
-# read from the global router's own guide (after_grt.guide), whose
-# coordinates are in nanometres as the DEF's 'UNITS DISTANCE MICRONS
-# 1000' says: p50 22.8 um, p75 42.0, p90 122.4, p95 287.5, p99 473.3,
-# max 1462.1. At 200 um the cap selects the 8.2% of nets that are
-# actually long -- 4,213 of 51,644 -- which is the tail that carries the
-# congestion.
+# OPENROAD'S OWN SAFE THRESHOLD. The tool computes, from the cell
+# library and the design, the wire length below which inserting buffers
+# makes the delay WORSE rather than better, and it prints it at the top
+# of every repair:
 #
-# The earlier figure of 600 um here was never measured; it came from the
-# same misread of nanometres-as-microns that produced a 50,000 um cap in
-# an earlier revision. 50,000 um would have selected nothing at all.
-# See docs/WIRELENGTH.md.
-WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
+#     [WARNING RSZ-0065] max wire length less than 4671u increases wire delays.
+#
+# 4,671 um. The cap was 200 um -- forty-seven times below that -- so the
+# repair was told to split nets that were already short enough, and it
+# did: 11,039 buffers in 4,372 nets.
+#
+# WHAT THAT COST, MEASURED: the 12 setup violations at the slow corner
+# are all from ONE startpoint (g_engine[0].pc[5]), and the violating
+# path is 46 cells of which 26 are the repair's own wire-length
+# buffers -- 8.937 ns of a 19.784 ns arrival. The design's own logic is
+# 3.23 ns against a 17 ns budget.
+#
+# AND THE REPAIR BARELY BUYS ANYTHING: Metal3's congestion units went
+# 5,287 -> 5,245 across it (slightly better) and its usage 92.34% ->
+# 92.44%. Eleven thousand buffers bought nothing measurable and cost
+# 10.29 ns on the one path that matters.
+#
+# 4,671 um is above every net in the design -- the guide's maximum span
+# is 1,704.2 um -- so the repair still acts on a genuinely long net and
+# stops splitting the ones that are not.
+#
+# See docs/TIMING-12-VIOLATIONS.md.
+WANTED_POST_GRT_MAX_WIRE_LENGTH = 4671
 
 # The corner the resizer must repair.
 #
