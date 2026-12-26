@@ -323,3 +323,73 @@ def test_the_uart_program_can_express_a_9600_baud_bit_period():
         "delay uart_bit_period\n"
     )
     assert (asm.words[0] >> 8) & 0xFFFF == 6250
+
+def test_the_host_can_override_a_symbol_the_included_file_defines():
+    """The include's .equ must not take the host's value back.
+
+    uart.asm documents this:
+
+        .equ uart_bit_period, 6250
+        .include uart.asm
+
+    and says "the host overrides them with its own .equ before the
+    .include, so a program can pick any baud rate".
+
+    IT DID NOT WORK. The .equ inside uart.asm was processed AFTER the
+    host's and simply overwrote it, so a program that asked for 115200
+    baud got 9600 -- silently, and with no symptom other than a
+    waveform ten times too slow.
+
+    This is the test that would have caught it. It assembles the real
+    uart.asm, with an override in front of it, and checks that the
+    OVERRIDE is what reaches the program.
+    """
+    here = os.path.dirname(__file__)
+    uart = os.path.join(here, "..", "programs", "uart.asm")
+    if not os.path.exists(uart):
+        pytest.skip("uart.asm is not present")
+
+    # 115200 baud at 60 MHz is 260.4 cycles per bit.
+    asm = jas.Assembler()
+    with open(uart) as f:
+        uart_lines = f.readlines()
+
+    jas.assemble_line(asm, ".equ uart_bit_period, 260\n", set())
+    jas.assemble_line(asm, ".equ uart_half_bit, 130\n", set())
+    includes = set()
+    for line in uart_lines:
+        jas.assemble_line(asm, line, includes)
+    jas.resolve_jumps(asm)
+
+    delays = {(w >> 8) & 0xFFFF for w in asm.words if ((w >> 8) & 0xFFFF)}
+    assert 260 in delays, (
+        "the host's .equ was overwritten by the included file's: "
+        f"the delays are {sorted(delays)}"
+    )
+    assert 6250 not in delays, (
+        "the included file's default bit period reached the program: "
+        f"the delays are {sorted(delays)}"
+    )
+
+def test_the_included_file_still_works_on_its_own():
+    """The override must not break the default.
+
+    uart.asm assembles with its own 9600 baud defaults when it is
+    included with nothing in front of it, and that has to stay true.
+    """
+    here = os.path.dirname(__file__)
+    uart = os.path.join(here, "..", "programs", "uart.asm")
+    if not os.path.exists(uart):
+        pytest.skip("uart.asm is not present")
+
+    asm = jas.Assembler()
+    includes = set()
+    with open(uart) as f:
+        for line in f:
+            jas.assemble_line(asm, line, includes)
+    jas.resolve_jumps(asm)
+
+    delays = {(w >> 8) & 0xFFFF for w in asm.words if ((w >> 8) & 0xFFFF)}
+    assert 6250 in delays, (
+        f"uart.asm on its own does not use its own bit period: {sorted(delays)}"
+    )

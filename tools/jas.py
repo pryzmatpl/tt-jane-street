@@ -283,13 +283,45 @@ def do_equ(asm, rest):
 
 
 def do_include(asm, rest, includes):
+    # .include FILE
+    #
+    # THE HOST'S .equ OVERRIDES THE INCLUDED FILE'S.
+    #
+    # uart.asm documents this:
+    #
+    #     .equ uart_bit_period, 6250
+    #     .include uart.asm
+    #
+    # and says "the host overrides them with its own .equ before the
+    # .include, so a program can pick any baud rate".
+    #
+    # It did not work, because the .equ inside uart.asm was processed
+    # AFTER the host's and simply overwrote it. The delay in the
+    # assembled program was 6250 -- the 9600 baud value -- whatever
+    # the host asked for. A program that asked for 115200 baud got
+    # 9600, silently, and the only symptom was a waveform ten times
+    # too slow.
+    #
+    # So the included file's .equ is IGNORED when the symbol is
+    # already defined. That is the whole of the override mechanism:
+    # the host defines it first, and the include cannot take it back.
+    #
+    # The symbols the include sets are still recorded, so the include
+    # works on its own -- uart.asm assembles with its own defaults
+    # when it is included with nothing before it.
     path = rest.strip()
     if path in includes:
         raise ValueError(f"recursive include of '{path}'")
     includes.add(path)
     with open(path) as f:
         for line in f:
+            before = dict(asm.symbols)
             assemble_line(asm, line, includes)
+            # Any symbol the included file just changed, and that the
+            # host had already defined, goes back to the host's value.
+            for name, value in before.items():
+                if asm.symbols.get(name) != value:
+                    asm.symbols[name] = value
 
 
 def do_label(asm, rest):
