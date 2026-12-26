@@ -147,6 +147,22 @@ WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
 # 'timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0'.
 WANTED_RSZ_CORNERS = ["nom_slow_1p08V_125C"]
 
+# The PnR STEPS must use the same corner the resizer repairs.
+#
+# The PnR steps use "PNR_CORNERS or [DEFAULT_CORNER]"
+# (librelane/steps/openroad.py:361), and DEFAULT_CORNER is
+# nom_typ_1p20V_25C -- the corner where this design has +5.34 ns of
+# slack. So the placer optimises for a corner the chip is not judged
+# on, and the resizer's repairs -- made against the slow corner -- are
+# then placed by a placer optimising for a different one.
+#
+# MEASURED: the first build with RSZ_CORNERS set and PNR_CORNERS
+# absent finished with 12 setup violations at the slow corner, all
+# from ONE startpoint, while the resizer's own STA reported "No setup
+# violations found". The two STAs disagreeing is the evidence that the
+# discrepancy is not in the resizer.
+WANTED_PNR_CORNERS = ["nom_slow_1p08V_125C"]
+
 # The power grid must not use TopMetal1.
 #
 # On ihp-sg13cmos5l, TopMetal1 is reserved for the chip-level power grid
@@ -450,7 +466,8 @@ def main():
     # sees. Measured: at 6, Metal3 came out at 98.98% of capacity with
     # 16,660 congestion units and the detailed router did not finish.
     # See docs/CONGESTION.md.
-    for key, wanted in (("MAX_FANOUT_CONSTRAINT", WANTED_MAX_FANOUT),
+    for key, wanted in (("PNR_CORNERS", WANTED_PNR_CORNERS),
+                        ("MAX_FANOUT_CONSTRAINT", WANTED_MAX_FANOUT),
                         ("MAX_TRANSITION_CONSTRAINT", WANTED_MAX_TRANSITION),
                         ("RUN_POST_GRT_DESIGN_REPAIR",
                          WANTED_POST_GRT_DESIGN_REPAIR),
