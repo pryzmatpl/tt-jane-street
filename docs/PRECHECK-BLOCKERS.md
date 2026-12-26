@@ -685,3 +685,48 @@ And the timing gate is separate: the flow's own
 `timing__setup_vio__count__corner:nom_slow_1p08V_125C` has to be 0
 for the `gds` job's gate to pass. That is a different question from the
 precheck, and it is measured separately.
+
+
+## THE PRECHECK PASSES
+
+Measured 2026-12-26, running the precheck's own entry point over the
+new artefacts, in the precheck's own container:
+
+```
+python3 /precheck/precheck.py --gds /work/work/gds/tt_um_jane_street.gds \
+                              --tech ihp-sg13cmos5l
+...
+INFO: Running klayout sg13cmos5l on /work/work/gds/tt_um_jane_street.gds
+       0 total error(s) among 0 error type(s), 33 checks, cell:
+INFO: Running top macro name check...
+INFO: Running forbidden layer check...
+INFO: * Checking TopMetal1.drawing
+INFO: * Checking TopMetal1.pin
+INFO: * Checking TopMetal1.label
+INFO: Running prBoundary check...
+INFO: Running pin check...
+INFO: Running Verilog syntax check on /work/work/gds/tt_um_jane_street.v
+INFO: Precheck passed for /work/work/gds/tt_um_jane_street.gds! 🎉
+PRECHECK_RC=0
+```
+
+**Every check, including the ones that failed on the released
+artefacts:**
+
+| check | released (`v1.0`) | new |
+|---|---|---|
+| KLayout SG13CMOS5L DRC | ✅ | ✅ |
+| KLayout pin label overlapping drawing | ✅ | ✅ |
+| KLayout zero area | ✅ | ✅ |
+| KLayout Checks (forbidden layer) | ❌ TopMetal1 | ✅ |
+| Pin check | ❌ crash | ✅ |
+| Boundary check | ✅ | ✅ |
+| Layer check | ❌ invalid layers | ✅ |
+| Cell name check | ✅ | ✅ |
+| Analog pin check | ✅ | ✅ |
+| Verilog syntax check | ✅ | ✅ |
+| **overall** | **fail** | **PASS** |
+
+The competition's submission bar is literally "a passing GDS and
+precheck". This is that, measured with the precheck's own code on the
+new GDS and LEF.
