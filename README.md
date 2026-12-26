@@ -141,8 +141,27 @@ Three things were wrong, and all three are fixed in `src/config.json`:
    shapes and would fail the precheck's forbidden-layer check. The grid is
    now single-layer on Metal4.
 
-The measurements behind each of these, and what is still to be verified by
-a flow run, are in [docs/FINDINGS-2026-12-26.md](docs/FINDINGS-2026-12-26.md).
+**The first two are measured fixed.** A flow run with the corrected
+config reaches the resizer and reports, on the **slow** corner:
+
+```
++ define_corners nom_slow_1p08V_125C
++ repair_timing -verbose -setup -setup_margin 0.025 ...
+[INFO RSZ-0098] No setup violations found
++ repair_timing -verbose -hold -setup_margin 0.025 -hold_margin 0.05 ...
+[INFO RSZ-0033] No hold violations found.
+```
+
+and the step's metrics say `design__violations = 0`.
+
+The corner line is the part that matters. In the failing CI run the
+resizer was on `nom_typ_1p20V_25C`, where this design has +5.34 ns of
+slack and so there was nothing to repair — the same message, on a
+corner where it meant nothing. Now it is on the corner that failed,
+and the message means what it says.
+
+The measurements behind each of these are in
+[docs/FINDINGS-2026-12-26.md](docs/FINDINGS-2026-12-26.md).
 The CI job's own log is analysed in
 [docs/CI-FAILURE-48857041916.md](docs/CI-FAILURE-48857041916.md).
 
