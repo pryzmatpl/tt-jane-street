@@ -81,9 +81,16 @@ module tb_gl_diag;
   task dump_state(input [8*32:1] label);
     begin
       #(SETTLE);
-      $display("  %0s  uo_out=%b  uio_out=%b  uio_oe=%b  read_active=%b pio_rvalid=%b read_nibble=%0d",
-               label, uo_out, uio_out, uio_oe,
-               dut.read_active, dut.pio_rvalid, dut.read_nibble);
+      $display("  %0s  uo_out=%b  uio_out=%b  uio_oe=%b",
+               label, uo_out, uio_out, uio_oe);
+      // The internal state is probed by its NETLIST name, not by its
+      // RTL name: after synthesis the signals are flattened and
+      // escaped, so dut.read_nibble does not exist. The names are
+      // the ones in the netlist, with the backslash escape.
+      $display("      read_active=%b  read_nibble=%b%b%b  read_shift[0]=%b",
+               dut.\read_active ,
+               dut.\read_nibble[2] , dut.\read_nibble[1] , dut.\read_nibble[0] ,
+               dut.\read_shift[0] );
     end
   endtask
 
