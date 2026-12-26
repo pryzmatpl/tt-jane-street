@@ -81,8 +81,7 @@ module tb_gl_diag;
   task dump_state(input [8*32:1] label);
     begin
       #(SETTLE);
-      $display("  %0s  uo_out=%b  uio_out=%b  uio_oe=%b  "
-               "read_active=%b pio_rvalid=%b read_nibble=%0d",
+      $display("  %0s  uo_out=%b  uio_out=%b  uio_oe=%b  read_active=%b pio_rvalid=%b read_nibble=%0d",
                label, uo_out, uio_out, uio_oe,
                dut.read_active, dut.pio_rvalid, dut.read_nibble);
     end
