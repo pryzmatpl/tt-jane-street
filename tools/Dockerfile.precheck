@@ -2,26 +2,38 @@
 #
 # WHY THIS IMAGE
 #
-# The precheck needs three things, and the CI installs them with Nix:
+# The precheck needs four things:
 #
-#   1. the precheck's Python package -- klayout and gdstk;
-#   2. KLayout 0.30.8 or later, because the gf180mcu rule-framework DRC
-#      deck uses LayoutToNetlist#copy, which older KLayout lacks;
-#   3. magic-vlsi, for the "Magic LEF read" check.
+#   1. klayout, >= 0.30.8 -- the gf180mcu rule-framework DRC deck uses
+#      LayoutToNetlist#copy, which older KLayout lacks;
+#   2. gdstk, to read the GDS;
+#   3. yowasp-yosys, for the Verilog syntax check;
+#   4. magic-vlsi, for the "Magic LEF read" check.
 #
-# The FLOW image already has 2 and 3 -- KLayout 0.30.14 and magic-vlsi
-# 8.3.706 -- and the klayout Python module, because the flow runs
-# KLayout DRC and Magic DRC itself. Only gdstk is missing.
+# The CI installs all four with Nix. The base image here is the
+# CI-replica image -- the one the CI's own flow runs in -- because it
+# has yowasp-yosys, which the plain flow image does not:
 #
-# gdstk is the awkward one, because the flow image's Python is a NIX
-# environment and its site-packages is read-only: pip cannot install
-# into it, and ensurepip fails against it. The fix is to install into a
-# writable directory and put that directory on PYTHONPATH:
+#   ERROR  Verilog syntax check
+#   Fail: [Errno 2] No such file or directory: 'yowasp-yosys'
 #
-#   python3 -m pip install --target /opt/precheck-python gdstk numpy
-#   export PYTHONPATH=/opt/precheck-python
+# klayout and gdstk are pip packages, and the CI-replica image has a
+# working pip, so they install straight in:
 #
-# gdstk is a pure-Python package with no build step, so --target works.
+#   klayout 0.30.14
+#   gdstk   0.9.52
+#
+# Magic is NOT installed, and does not need to be: the "Magic LEF
+# read" check is gated on the tech being in tech_lef, and
+# ihp-sg13cmos5l is not in it --
+#
+#   tech_lef = {
+#       "sky130A": "...",
+#       "gf180mcuD": "...",
+#   }
+#
+# -- so the check is skipped for this PDK and magic is never run. That
+# is the precheck's own gating, not an omission here.
 #
 # WHY IT MATTERS
 #
@@ -32,46 +44,11 @@
 #
 #   docker build -f tools/Dockerfile.precheck -t tt-precheck:local .
 #   bash tools/run_precheck.sh
-# The base is the CI-replica image, not the flow image, because the
-# precheck's Verilog syntax check runs yowasp-yosys and the flow image
-# does not have it:
-#
-#   ERROR  Verilog syntax check
-#   Fail: [Errno 2] No such file or directory: 'yowasp-yosys'
-#
-# The CI-replica image is the one the CI's own flow runs in, so it has
-# the same tools the precheck will see.
 FROM tt-ci-repro:full
 
-# pip is not in the nix python, so it is fetched with get-pip.py into a
-# writable location, and the packages go into --target rather than into
-# the read-only site-packages.
-RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" \
-    && python3 /tmp/get-pip.py --target /opt/pip \
-    && PYTHONPATH=/opt/pip python3 -m pip install --no-cache-dir --target /opt/precheck-python gdstk numpy \
-    && rm -rf /opt/pip /tmp/get-pip.py
-
-# The zlib the gdstk extension module links against is in the nix
-# store but not on the loader's path.
-RUN ZLIB_LIB="$(ls -d /nix/store/*-zlib-[0-9]*/lib 2>/dev/null | head -1)" \
-    && STDCXX_LIB="$(ls -d /nix/store/*-gfortran-*-lib/lib 2>/dev/null | head -1)" \
-    && GCC_LIB="$(ls -d /nix/store/*-gcc-*-libgcc/lib 2>/dev/null | head -1)" \
-    && test -n "$ZLIB_LIB" && test -n "$STDCXX_LIB" && test -n "$GCC_LIB" \
-    && mkdir -p /opt/precheck-lib \
-    && cp -a "$ZLIB_LIB"/libz.so* /opt/precheck-lib/ \
-    && cp -a "$STDCXX_LIB"/libstdc++.so* /opt/precheck-lib/ \
-    && cp -a "$GCC_LIB"/libgcc_s.so* /opt/precheck-lib/
-
-ENV LD_LIBRARY_PATH=/opt/precheck-lib
-
-ENV PYTHONPATH=/opt/precheck-python
-
-# gdstk's extension module links against libz.so.1, and the nix python
-# does not put the nix store's zlib on the dynamic loader's path. The
-# library is already in the image -- it is just not on LD_LIBRARY_PATH.
-#
-# It is COPIED into /usr/local/lib rather than referenced by its nix
-# store path, because that path is a hash: it changes whenever the
-# image's nixpkgs pin moves, and an image that fails to build because
-# a hash moved is an image that stops working for no reason.
-RUN python3 -c "import gdstk, klayout, numpy; print('gdstk', gdstk.__version__, '| klayout', klayout.__version__, '| numpy', numpy.__version__)"
+RUN pip install --no-cache-dir \
+        "klayout>=0.30.8,<0.31.0" \
+        "gdstk==0.9.52" \
+        "numpy==1.26.4" \
+    && python3 -c "import gdstk, klayout, numpy; print('gdstk', gdstk.__version__, '| klayout', klayout.__version__, '| numpy', numpy.__version__)" \
+    && command -v yowasp-yosys
