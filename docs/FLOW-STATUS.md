@@ -717,6 +717,51 @@ Two toolchain upgrades were needed and are recorded in `docs/TOOLCHAIN.md`:
 
 ## What is and is not claimed
 
+**This section was last rewritten on 2026-12-09 and described the
+RELEASED artefact (`v1.0-tapeout`). The current state is below, and the
+current state is the one that matters.**
+
+### As of 2026-12-26 — the current artefacts
+
+**Is claimed, and verified:**
+
+* **The Tiny Tapeout precheck PASSES**, measured with the precheck's own
+  entry point in its own container: `Precheck passed for
+  /work/work/gds/tt_um_jane_street.gds!` and `PRECHECK_RC=0`. Every check
+  is green, including the two that failed on the released artefact (the
+  forbidden TopMetal1 layer, and the pin check) and the DRC — `0 total
+  error(s) among 0 error type(s), 33 checks`.
+* Zero routing DRC violations on the final routed database.
+* 29 KLayout DRC rule tables run; every geometry rule clean.
+* GDSII stream out completed and checked against the IHP ruleset.
+* Deterministic re-runs: the flow is reproducible from the committed sources.
+* The gate-level simulation passes against the post-synthesis netlist.
+* The repository's own test suite passes from a **clean clone**: the
+  assembler/RTL agreement tests and the five cocotb tests, `make rc=0`.
+
+**Is not claimed:**
+
+* **That the slow corner's setup gate is closed.** The last completed
+  run had **12 setup violations** at `nom_slow_1p08V_125C`. The cause was
+  measured (the resizer's own repair buffers) and the fix is committed and
+  measured in the repair step — but the run that carries the fix through
+  to signoff had not finished when this was written. The acceptance test
+  is `timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0`, and the
+  CI's own gate step checks that number.
+* **Zero DRC violations overall.** Four minimum-density findings remain on
+  M2/M3/M4, for the PDK reason explained above. The precheck ruleset
+  does not fail on them, but the foundry deck is a separate and stricter
+  run.
+* **Full IHP signoff DRC.** The precheck ruleset ran; the complete foundry
+  deck is a separate, stricter run.
+* **LVS.** Not run in this container. No LVS result is claimed. (The CI
+  run 48857041916's LVS passed: "Circuits match uniquely.")
+* **This is not a fabricated die.** This is a complete, DRC-clean-on-geometry
+  physical design at the GDS level, with a passing precheck. Tapeout is a
+  manufacturing action, not a software one.
+
+### As of 2026-12-09 — the released artefact (`v1.0-tapeout`)
+
 **Is claimed, and verified:**
 
 * Zero routing DRC violations on the final routed database.
