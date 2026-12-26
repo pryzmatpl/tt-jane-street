@@ -77,7 +77,8 @@ module tt_um_jane_street (
   //
   //   HOST_WE     write strobe, one cycle
   //   HOST_A0..2  the window register (3 bits, ui_in[3:1])
-  //   HOST_A3     the 4th window bit, taken from uio_in[7]
+  //   HOST_A3     the 4th window bit, taken from ui_in[4]
+  //   HOST_DVALID the data bus carries a payload nibble now, ui_in[7]
   //   HOST_ACK    the write was accepted
   //   HOST_RVALID the read data is valid on uio[7:4]
   //
@@ -90,12 +91,12 @@ module tt_um_jane_street (
   //   instruction word itself). Eleven registers need four address
   //   bits, and the host bus only has three on ui_in[3:1].
   //
-  //   The fourth bit comes from uio_in[7]. The host bus carries the
+  //   The fourth bit comes from ui_in[4]. The host bus carries the
   //   write data on uio_in[7:4] in FOUR NIBBLE CYCLES, and then
   //   zeroes the data pins before raising the write strobe. So during
   //   the write cycle -- the only cycle in which the address matters
   //   -- the data pins are free and the host can put the 4th address
-  //   bit on uio_in[7]. The chip samples the address at the write
+  //   bit on uio_in[4]. The chip samples the address at the write
   //   cycle, so it sees the bit before the data pins are needed
   //   again.
   //
@@ -197,6 +198,31 @@ module tt_um_jane_street (
   logic [3:0]  host_addr_latch; // the address of the CURRENT transfer
   logic        host_capture;    // is the nibble capture armed?
 
+  // The engine bank sees the write as a single strobe with the full
+  // 32-bit payload.
+  //
+  // THESE ARE DECLARED HERE, NOT BELOW, ON PURPOSE.
+  //
+  // `engine_addr` is read in the nibble-capture block above, and
+  // Icarus -- which is what the cocotb test runs on -- rejects a
+  // declaration that comes AFTER its use:
+  //
+  //   error: Unable to bind wire/reg/memory `engine_addr' in
+  //          `tt_um_jane_street_cocotb.dut'
+  //   : A symbol with that name was declared here.
+  //          Check for declaration after use.
+  //
+  // That is a hard elaboration error, not a warning, so the cocotb
+  // test did not compile and never ran. Verilog allows a
+  // declaration-after-use in a module body, which is why the RTL
+  // simulation and the synthesis both accepted it -- and why the bug
+  // survived until the cocotb testbench was compiled with the same
+  // module name as the chip.
+  logic        engine_we;
+  logic [3:0]  engine_addr;
+  logic [3:0]  engine_addr_latched;
+  logic [31:0] engine_wdata;
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       host_hist      <= '0;
@@ -237,13 +263,6 @@ module tt_um_jane_street (
     end
   end
 
-  // The engine bank sees the write as a single strobe with the full
-  // 32-bit payload.
-  logic        engine_we;
-  logic [3:0]  engine_addr;
-  logic [3:0]  engine_addr_latched;
-  logic [31:0] engine_wdata;
-
   // The write strobe IS the write event. It must NOT be gated on
   // host_have_data: that flag is a REGISTER, so on the first strobe
   // after reset it is still low, and every write was one transfer
@@ -269,7 +288,14 @@ module tt_um_jane_street (
   jane_street_pio #(
       .NUM_ENGINES (4),
       .WORDS       (64),
-      .PIN_COUNT   (PIN_COUNT)
+      .PIN_COUNT   (PIN_COUNT),
+      // The pin vector is exactly as wide as the pin count. Leaving
+      // PIN_W at its default of 32 made the module's ports 18 bits
+      // wider than the signals connected to them, which Icarus
+      // reported as "Padding 18 high bits of the port" on every
+      // elaboration -- a warning that hid the real elaboration error
+      // underneath it.
+      .PIN_W       (PIN_COUNT)
   ) u_pio (
       .clk    (clk),
       .rst_n  (rst_n),

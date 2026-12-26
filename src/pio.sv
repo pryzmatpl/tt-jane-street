@@ -177,7 +177,13 @@ module jane_street_pio #(
   /* verilator lint_off UNUSEDPARAM */
   localparam [31:0] DELAY_MAX   = (1 << DELAY_W) - 1;
   /* verilator lint_on UNUSEDPARAM */
-  localparam [31:0] MASK_W      = 15;
+  // The side-set mask is one bit per PIN, so it is exactly as wide as
+  // the pin vector. It was hardcoded to 15 while PIN_W was a
+  // parameter, which meant the two could disagree: a design with fewer
+  // than 15 pins would have had a mask wider than its pin vector, and
+  // a design with more would have had a mask too narrow to reach its
+  // own pins. Deriving it removes the possibility.
+  localparam [31:0] MASK_W      = PIN_W;
   // The stride between engines' register windows.
   //
   // The name is not STRIDE because STRIDE is a SystemVerilog

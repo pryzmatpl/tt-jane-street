@@ -1,0 +1,39 @@
+# The chip's test suite, runnable locally.
+#
+# The CI's test job needs three things:
+#
+#   1. iverilog, for the cocotb gate-level simulation;
+#   2. cocotb, from test/requirements.txt;
+#   3. the IHP PDK, for the power-pin geometry guard.
+#
+# The FLOW image already has iverilog, and the PDK is mounted rather
+# than baked in. So the image is the flow image plus cocotb.
+#
+# WHY IT MATTERS
+#
+# The cocotb test is the strongest verification this repository has. It
+# drives the RTL through the host bus exactly as a program loader would,
+# and it checks that a DIFFERENT program produces a DIFFERENT waveform.
+# That is the competition's own definition of a protocol emulator:
+# "someone can write a brand new program for your chip after it's been
+# made and have it speak a protocol you never planned for".
+#
+#   bash tools/run_tests_local.sh
+FROM ghcr.io/librelane/librelane:3.1.0rc1
+
+# The nix-based flow image has no make, and the test Makefile needs it.
+# The image has nix in it, so make comes from the same nixpkgs the rest
+# of the image is built from.
+RUN nix-env --install gnumake \
+    && make --version | head -1 \
+    || echo "WARNING  make is not available; the test Makefile will not run"
+
+COPY test/requirements.txt /tmp/requirements.txt
+RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" \
+    && python3 /tmp/get-pip.py --target /opt/pip \
+    && PYTHONPATH=/opt/pip python3 -m pip install --no-cache-dir --target /opt/test-python -r /tmp/requirements.txt \
+    && rm -rf /opt/pip /tmp/get-pip.py /tmp/requirements.txt
+
+ENV PYTHONPATH=/opt/test-python
+
+RUN python3 -c "import cocotb; print('cocotb', cocotb.__version__)" && iverilog -V 2>&1 | head -1
