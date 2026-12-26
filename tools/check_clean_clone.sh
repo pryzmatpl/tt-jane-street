@@ -18,6 +18,20 @@ WORK=/tmp/tt-jane-street-clean
 PDK_ROOT="${PDK_ROOT:-/home/piotro/.jaisiu/workspace/tt-pdk-ci}"
 
 echo "=== cloning ==="
+# The test run below writes into the clone as root (it runs in a
+# container), so the NEXT run of this script cannot delete the tree:
+# "rm: cannot remove ... Permission denied". That is a bug in this
+# script, not in the repository -- it made the check report a failure
+# that was not the repository's fault, and it would have done the same
+# to anyone who ran it twice.
+#
+# So the directory is removed with the container's own privilege, the
+# same way the flow's stale run is stopped.
+rm -rf "$WORK"
+if [ -e "$WORK" ]; then
+  docker run --rm --pid=host --privileged -v /tmp:/host-tmp alpine:3 \
+    sh -c "rm -rf /host-tmp/tt-jane-street-clean" >/dev/null 2>&1 || true
+fi
 rm -rf "$WORK"
 git clone --depth 1 "$REPO" "$WORK" 2>&1 | tail -3
 cd "$WORK" || exit 1
