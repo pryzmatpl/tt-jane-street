@@ -96,6 +96,38 @@ def main():
         print("      this repository and changed the precheck's rules.")
         return 1
 
+    # The tt-support-tools checkout has to be the SAME COMMIT everywhere.
+    #
+    # It is not a formality. The gds job, the precheck, the gl_test and
+    # the viewer all read the same checkout, and the precheck's RULES
+    # come from it. If the gds job used one commit and the precheck
+    # used another, the design would be built with one set of rules
+    # and checked with another -- and the check would be about a
+    # design that was never built.
+    refs = set()
+    for name in sorted(os.listdir(WORKFLOWS)):
+        if not name.endswith((".yaml", ".yml")):
+            continue
+        with open(os.path.join(WORKFLOWS, name)) as fh:
+            for lineno, line in enumerate(fh, 1):
+                m = re.search(r"tools-ref:\s*'?([^'\s]+)'?", line)
+                if m:
+                    refs.add(m.group(1))
+
+    if len(refs) > 1:
+        print()
+        print("FAIL  the workflows disagree about which tt-support-tools to use:")
+        for r in sorted(refs):
+            print(f"  {r}")
+        return 1
+    if refs:
+        ref = next(iter(refs))
+        if not SHA_RE.match(ref):
+            print()
+            print(f"FAIL  tt-support-tools is pinned to {ref!r}, not a commit SHA")
+            return 1
+        print(f"PASS  every workflow uses the same tt-support-tools commit")
+
     print("PASS  every third-party action is pinned to a commit SHA")
     return 0
 
