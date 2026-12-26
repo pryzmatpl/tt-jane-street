@@ -22,7 +22,7 @@ VVP ?= vvp
 # `make -C test` works as well as `make -f test/Makefile`.
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 
-.PHONY: all test test-jas test-rtl test-cocotb programs images clean
+.PHONY: all test test-jas test-rtl test-cocotb test-asm-rtl programs images clean
 
 all: test
 
@@ -30,7 +30,7 @@ all: test
 # and the one that produces results.xml. Leaving it out of the default
 # target meant `make` succeeded, the workflow then failed looking for
 # results.xml, and the real cocotb test never ran anywhere.
-test: test-jas test-rtl test-cocotb test-flow-config
+test: test-jas test-rtl test-cocotb test-flow-config test-asm-rtl
 
 # ── the assembler tests ─────────────────────────────────────────────
 #
@@ -54,6 +54,20 @@ test-rtl:
 	else \
 	    echo "SKIP  the RTL testbench (no $(IVERILOG) on this machine)"; \
 	fi
+
+# ── the assembler against the RTL ────────────────────────────────────
+#
+# The instruction word is a CONTRACT between the assembler and the
+# silicon. If the assembler packs the delay in the wrong bits, the chip
+# runs a program that means something else -- and the symptom is a
+# protocol that works at one baud rate and not another, which is the
+# kind of bug that reaches silicon.
+#
+# This reads the RTL's own field extraction and the assembler's own
+# encoder and compares them. It needs no simulator.
+
+test-asm-rtl:
+	@$(PYTHON) $(ROOT)/tools/check_asm_rtl.py
 
 # ── the flow configuration ──────────────────────────────────────────
 #
