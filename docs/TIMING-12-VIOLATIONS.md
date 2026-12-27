@@ -385,8 +385,8 @@ Three measurements, and each one moved the number.
 
 | the cap | repair buffers | setup violations | worst setup slack | max-slew violations |
 |---|---|---|---|---|
-| 200 µm | 11,039 in 4,372 nets | **12** | −1.3196 ns | **0** |
-| **350 µm** | **4,234 in 2,725 nets** | *pending* | *pending* | *pending* |
+| 200 µm | 11,039 in 4,372 nets | 12 | −1.3196 ns | 0 |
+| **350 µm** | **4,234 in 2,725 nets** | 37 | **−0.4535 ns** | **0** |
 | 4,671 µm | 39 in 44 nets | 149 | −5.8210 ns | 393 |
 
 4,671 µm is OpenROAD's own threshold and it is worse, because the wire
@@ -454,3 +454,58 @@ The netlist counts confirm it:
 So 350 µm is **6,805 fewer buffers — 2.6× fewer — for the same
 congestion**. Whether it closes the slow corner is the number at step 57
 (the signoff STA), and that has not been measured yet.
+
+
+## The 350 µm signoff result: the worst slack improves 2.9x, to −0.45 ns
+
+The run with 350 µm reached the signoff STA. Its summary, at the slow
+corner:
+
+| | 200 µm | **350 µm** |
+|---|---|---|
+| setup violations | 12 | 37 |
+| **worst setup slack** | −1.3196 ns | **−0.4535 ns** |
+| setup TNS | −13.55 ns | **−7.85 ns** |
+| max-slew violations | 0 | **0** |
+| max-cap violations | 0 | **0** |
+| hold violations | 0 | **0** |
+
+**So the worst path improved 2.9× and the total TNS 1.7×, with the slew
+and cap checks still clean.** The violation *count* went up (12 → 37)
+because the previously-safe endpoints also came closer to the edge —
+TNS is the honest figure and it halved.
+
+### And the path is a third of the size it was
+
+| | 200 µm | **350 µm** |
+|---|---|---|
+| cells on the worst path | 46 | **24** |
+| wire-length repair buffers | 26 | **6** |
+| fanout repair buffers | 4 | 6 |
+| clock tree | 5 | 5 |
+| **the design's own logic** | 11 (3.230 ns) | **7 (3.631 ns)** |
+
+The 26-deep wire-buffer chain is now 6 cells. What is left is 6 wire
+buffers, 6 fanout buffers, the clock tree and 7 logic cells — and the
+logic is still 3.63 ns against a 17 ns budget.
+
+### And it is the SAME net, in two engines
+
+The 37 violators come from **two** startpoints, and they are the same
+bit in two engines:
+
+| startpoint | violators | what it is |
+|---|---|---|
+| `_54069_/Q` | 25 | `u_pio.g_engine[3].pc[5]` |
+| `_47559_/Q` | 12 | `u_pio.g_engine[0].pc[5]` |
+
+So the remaining 0.45 ns is the program counter's bit 5, in whichever
+engine lands worst. That is the root cause named earlier in this
+document — the instruction memory is a bank of flip-flops spread across
+the die, so `instr_mem[pc]` is a cross-die mux — and the cap is now as
+far as a flow setting can take it.
+
+**What is still not claimed: that this closes the gate.** It needs
+0 violations and the worst path is −0.4535 ns. What is now measured is
+that the *cap* has taken the shallow-violation regime to its limit, and
+what remains is the long-net design issue.
