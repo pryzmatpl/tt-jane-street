@@ -74,5 +74,7 @@
   "VERILOG_FILES": [
     "dir::project.sv",
     "dir::pio.sv"
-  ]
+  ],
+  "//GRT_RESIZER_SETUP_SLACK_MARGIN": "THE SETUP MARGIN IS THE MEASURED ESTIMATION GAP.\n\n    The post-GRT resizer runs 'repair_timing -setup' against parasitics it\n    ESTIMATES from the global route:\n\n        estimate_parasitics -global_routing\n        repair_timing -verbose -setup -setup_margin $GRT_RESIZER_SETUP_SLACK_MARGIN\n\n    and at the 350 um cap it reported '[INFO RSZ-0098] No setup violations\n    found' -- while the signoff STA, which uses the EXTRACTED post-route\n    parasitics, found 37 violations and a worst path of -0.4535 ns at the\n    slow corner.\n\n    The default margin is 0.025 ns. That is not enough to cover the gap\n    between the estimate and the extraction: the resizer saw the path as\n    clean, left it alone, and the signoff STA then found it 0.45 ns short.\n\n    So the margin is set ABOVE that gap. 0.5 ns: the resizer is told to\n    repair until the path has 0.5 ns of margin -- the signoff miss (0.45\n    ns) plus a little. Its own check then says 'no setup violations found'\n    only when there is really 0.5 ns, and signoff, which sees the smaller\n    true slack, lands at or above zero.\n\n    THIS IS THE ONLY CHANGE IN THIS RUN, deliberately: the cap stays at\n    the measured 350 um so that whatever the signoff STA reports is\n    attributable to the margin and nothing else.\n\n    NOT CLAIMED to close the corner. The acceptance test is still\n    timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0.\n\n    See docs/TIMING-12-VIOLATIONS.md.",
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.5
 }
