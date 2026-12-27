@@ -211,19 +211,37 @@ through a minimum-size buffer worth ~0.34 ns. The **released, passing**
 design has **none** of these buffers, and its worst interconnect in the
 whole design is 0.73 ns.
 
-And the 11,039 buffers bought almost nothing: Metal3's congestion units
-went **5,287 → 5,245** across the repair — slightly *better*.
+And the 11,039 buffers bought almost nothing in congestion: Metal3's
+congestion units went **5,287 → 5,245** across the repair — slightly
+*better*.
 
-The cap is now **4,671 µm**, OpenROAD's own number, which is above every
-net in the design. Measured in the run with the fix:
+**So the cap was raised to OpenROAD's own safe threshold — 4,671 µm —
+and it was measured, and it is WORSE on both counts.**
 
-```
-before:  [INFO RSZ-0038] Inserted 11039 buffers in 4372 nets.
-after:   [INFO RSZ-0038] Inserted 39 buffers in 44 nets.
-```
+| the cap | setup violations | worst setup slack | max-slew violations |
+|---|---|---|---|
+| 200 µm | **12** | −1.3196 ns | **0** |
+| 4,671 µm | 149 | −5.8210 ns | 393 |
 
-and the netlist's wire-length buffers went from **8,612 to 1**. The
-`pc[5]` net now drives three buffers directly instead of a 26-deep chain.
+The reason is not obvious, and it is worth stating: **the wire-length
+repair buffers were doing two jobs.** They split the long nets, *and*
+they split them into pieces short enough to have a legal slew. This
+design's nets are long — `net4590` spans 712 µm even after the repair —
+and every fanout buffer is a minimum-size `buf_1` (7,726 of them, in
+both runs). A minimum-size buffer driving a 712 µm net has a **6.79 ns**
+output slew, against the library's own limit of 2.5074 ns. Remove the
+wire buffers and 393 nets go over that limit, and the slew on them is
+what eats the setup margin.
+
+**So the cap stays at 200 µm, and the real problem is elsewhere.** The
+nets are long because the design routes on **three** layers (Metal2,
+Metal3, Metal4) where the released design routed on **four** — it used
+TopMetal1, which the precheck *forbids* on this PDK. The released
+design's +5.042 ns is therefore **not** a comparable measurement: it had
+a layer this design cannot use.
+
+Making the nets shorter is a design change, not a flow setting, and it
+is the next thing to try.
 
 The full measurement is in
 [docs/TIMING-12-VIOLATIONS.md](docs/TIMING-12-VIOLATIONS.md).

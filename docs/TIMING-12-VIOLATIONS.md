@@ -153,3 +153,90 @@ and nothing re-checks setup. That is the structural gap.
   where the delay comes from. What has to be established next is
   whether the step can be bounded so it repairs the *congested* nets
   without building a 59-buffer chain on the *timing-critical* one.
+
+
+## The fix was MEASURED, and it made the timing WORSE
+
+This is the honest part, and it belongs next to the claim, not at the
+end of the file.
+
+The cap was changed from 200 µm to OpenROAD's own safe threshold of
+4,671 µm, and the repair step's own log records what that did:
+
+```
+before:  [INFO RSZ-0038] Inserted 11039 buffers in 4372 nets.
+after:   [INFO RSZ-0038] Inserted 39 buffers in 44 nets.
+```
+
+The wire-length repair buffers went from **8,612 to 1**, and the
+`pc[5]` net stopped being a 26-deep chain. **All of that is real and
+all of it is measured.**
+
+And the setup result got **worse**:
+
+| | cap 200 µm | cap 4,671 µm |
+|---|---|---|
+| setup violations, slow corner | **12** | **149** |
+| worst setup slack | −1.3196 ns | **−5.8210 ns** |
+| setup TNS | −13.55 ns | −283.49 ns |
+| max-slew violations, slow corner | **0** | **393** |
+| max-cap violations, slow corner | **0** | **80** |
+
+### Why it got worse, and it is not a mystery
+
+**The wire-length repair buffers were doing two jobs.** They were
+splitting the long nets, *and* they were splitting them into pieces
+short enough to have a legal slew. The design's nets are long —
+`net4590` spans 712 µm even after the repair — and the fanout tree
+buffers driving them are all `sg13cmos5l_buf_1`, the minimum size:
+
+```
+  7726 sg13cmos5l_buf_1      <- every fanout buffer, in both runs
+```
+
+A minimum-size buffer driving a 712 µm net has a **6.79 ns** output
+slew, against the library's own limit:
+
+```
+default_max_transition : 2.5074;
+```
+
+With the wire buffers removed, 393 nets are over that limit, and the
+slew on them is what eats the setup margin.
+
+### So the 200 µm cap was doing something necessary, and the problem is
+### elsewhere
+
+The wire buffers cost 8.94 ns on the one path. The long nets cost
+5.82 ns on the worst path *and* 393 slew violations. **Neither is
+acceptable, and the right answer is neither cap** — it is to make the
+nets shorter in the first place, so that the fanout tree does not need
+either repair.
+
+That is a design change, not a flow setting, and it is the next thing
+to try.
+
+### What IS established, and what is not
+
+**Established, by measurement:**
+
+* The 12 setup violations were made of the resizer's own buffers, and
+  the wire-length repair inserted 11,039 of them.
+* The repair bought nothing measurable in congestion (Metal3's
+  congestion units went 5,287 → 5,245, slightly better).
+* OpenROAD itself warns that a cap below 4,671 µm "increases wire
+  delays" — and the measurement agrees that the 200 µm cap does.
+* Removing the wire buffers makes the slew violations appear (0 → 393)
+  and the setup violations worse (12 → 149).
+
+**Not established:**
+
+* That any particular cap value closes the slow corner. It does not:
+  200 gives 12 violations, 4,671 gives 149.
+* That the remaining path can be fixed by the flow alone. The evidence
+  points at the design: 712 µm nets driven by minimum-size buffers are
+  the root cause, and the *RELEASED* design did not have them, because
+  it routed on **four** layers (Metal2, Metal3, Metal4, **TopMetal1**)
+  and TopMetal1 is a forbidden layer on this PDK. The design now has
+  three routing layers where the release had four, and the released
+  design's +5.042 ns is therefore **not** a comparable measurement.

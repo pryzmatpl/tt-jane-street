@@ -120,27 +120,34 @@ WANTED_POST_GRT_DESIGN_REPAIR = 1
 #
 #     [WARNING RSZ-0065] max wire length less than 4671u increases wire delays.
 #
-# 4,671 um. The cap was 200 um -- forty-seven times below that -- so the
-# repair was told to split nets that were already short enough, and it
-# did: 11,039 buffers in 4,372 nets.
+# 200 um, AND THE MEASUREMENT SAYS WHY IT HAS TO STAY THERE.
 #
-# WHAT THAT COST, MEASURED: the 12 setup violations at the slow corner
-# are all from ONE startpoint (g_engine[0].pc[5]), and the violating
-# path is 46 cells of which 26 are the repair's own wire-length
-# buffers -- 8.937 ns of a 19.784 ns arrival. The design's own logic is
-# 3.23 ns against a 17 ns budget.
+# This was RAISED to 4671 um -- OpenROAD's own safe threshold, from its
+# warning '[WARNING RSZ-0065] max wire length less than 4671u increases
+# wire delays' -- and it was MEASURED, and it is WORSE on both counts:
 #
-# AND THE REPAIR BARELY BUYS ANYTHING: Metal3's congestion units went
-# 5,287 -> 5,245 across it (slightly better) and its usage 92.34% ->
-# 92.44%. Eleven thousand buffers bought nothing measurable and cost
-# 10.29 ns on the one path that matters.
+#     the cap      setup viols   worst setup   max-slew viols
+#     200 um           12         -1.3196 ns          0
+#     4671 um         149         -5.8210 ns        393
 #
-# 4,671 um is above every net in the design -- the guide's maximum span
-# is 1,704.2 um -- so the repair still acts on a genuinely long net and
-# stops splitting the ones that are not.
+# The reason is not obvious: the wire-length repair buffers were doing
+# TWO jobs. They split the long nets, AND they split them into pieces
+# short enough to have a legal slew. This design's nets are long --
+# net4590 spans 712 um even after the repair -- and every fanout buffer
+# is a minimum-size sg13cmos5l_buf_1 (7,726 of them, in both runs). A
+# minimum-size buffer driving a 712 um net has a 6.79 ns output slew,
+# against the library's own limit (default_max_transition : 2.5074).
+#
+# So the right lever is not this number. It is making the nets shorter
+# in the first place, so the fanout tree needs neither repair. And the
+# reason the nets are long is a DESIGN decision: the RELEASED design
+# routed on FOUR layers (Metal2, Metal3, Metal4, TopMetal1) and
+# TopMetal1 is FORBIDDEN on this PDK by the precheck, so the design
+# now has THREE routing layers where the release had four. The
+# released +5.042 ns is therefore NOT a comparable measurement.
 #
 # See docs/TIMING-12-VIOLATIONS.md.
-WANTED_POST_GRT_MAX_WIRE_LENGTH = 4671
+WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
 
 # The corner the resizer must repair.
 #
