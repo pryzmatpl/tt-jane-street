@@ -383,11 +383,11 @@ shortening the design's nets, not from another number in the config.
 
 Three measurements, and each one moved the number.
 
-| the cap | setup violations | worst setup slack | max-slew violations |
-|---|---|---|---|
-| 200 µm | **12** | −1.3196 ns | **0** |
-| 4,671 µm | 149 | −5.8210 ns | 393 |
-| **350 µm** | the next measurement | | |
+| the cap | repair buffers | setup violations | worst setup slack | max-slew violations |
+|---|---|---|---|---|
+| 200 µm | 11,039 in 4,372 nets | **12** | −1.3196 ns | **0** |
+| **350 µm** | **4,234 in 2,725 nets** | *pending* | *pending* | *pending* |
+| 4,671 µm | 39 in 44 nets | 149 | −5.8210 ns | 393 |
 
 4,671 µm is OpenROAD's own threshold and it is worse, because the wire
 buffers were doing two jobs. So the cap comes from the **relation
@@ -419,3 +419,38 @@ still short enough to keep the slew legal.
 **What is not claimed: that 350 µm closes the slow corner.** The
 acceptance test is still `timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0`,
 and that number has not been measured for this cap yet.
+
+
+## The 350 µm repair, measured
+
+The repair at 350 µm ran, and the buffer count is the prediction from the
+span-to-slew relation confirmed:
+
+```
++ repair_design -verbose -max_wire_length 350.0 -slew_margin 10.0 -cap_margin 10.0
+[INFO RSZ-0034] Found 24 slew violations.
+[INFO RSZ-0035] Found 19 fanout violations.
+[INFO RSZ-0036] Found 5 capacitance violations.
+[INFO RSZ-0038] Inserted 4234 buffers in 2725 nets.
+```
+
+**4,234 buffers in 2,725 nets**, against **11,039 in 4,372** at 200 µm.
+The netlist counts confirm it:
+
+| buffer | 200 µm | 350 µm |
+|---|---|---|
+| `wire*` | 8,612 | **3,379** |
+| `max_length*` | 2,389 | **817** |
+| `fanout*` | 7,726 | 7,726 |
+
+**And the congestion did not move:**
+
+| layer | 200 µm | 350 µm |
+|---|---|---|
+| Metal2 | 88.72 % | 88.19 % |
+| Metal3 | 92.34 % | 92.44 % |
+| Metal4 | 57.56 % | 58.47 % |
+
+So 350 µm is **6,805 fewer buffers — 2.6× fewer — for the same
+congestion**. Whether it closes the slow corner is the number at step 57
+(the signoff STA), and that has not been measured yet.
