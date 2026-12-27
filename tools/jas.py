@@ -485,7 +485,24 @@ def assemble_line(asm, line, includes):
     # instruction whose name happens to not be a mnemonic.
     if raw.endswith(":"):
         asm.label(raw[:-1])
-        return
+        # A label can share its line with an instruction:
+        #
+        #     loop:   side TX0, 0
+        #
+        # The first version of this returned here and dropped the
+        # instruction. programs/demo.asm is written that way, so the
+        # example's first side-set was silently missing from the
+        # assembled program -- the demo drove the pin high from reset
+        # and never produced its low phase. Nothing failed: the label
+        # was defined, the program assembled, and the waveform was
+        # merely wrong.
+        if not rest.strip():
+            return
+        line = rest
+        parts = line.split(None, 1)
+        raw = parts[0]
+        mnemonic = raw.lower()
+        rest = parts[1] if len(parts) > 1 else ""
 
     if mnemonic == ".org":
         do_org(asm, rest)
