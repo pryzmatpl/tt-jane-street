@@ -162,41 +162,49 @@ WANTED_POST_GRT_DESIGN_REPAIR = 1
 # See docs/TIMING-12-VIOLATIONS.md.
 WANTED_POST_GRT_MAX_WIRE_LENGTH = 350
 
-# The corner the resizer must repair.
+# THE CORNER OVERRIDE MUST BE ABSENT. IT FIXED ONE GATE AND BROKE ANOTHER.
 #
-# The resizer runs 'repair_timing -setup' and reports '[INFO RSZ-0098] No
-# setup violations found' when it is looking at a corner that has no
-# violations. LibreLane's PnR steps use 'PNR_CORNERS or [DEFAULT_CORNER]'
-# (librelane/steps/openroad.py:361) and DEFAULT_CORNER is
-# nom_typ_1p20V_25C -- the corner where this design has +5.34 ns of slack.
-# The slow corner nom_slow_1p08V_125C is 6.7 ns worse and was never
-# repaired, which is how CI run 48857041916 died with 17 setup violations
-# at nom_slow_1p08V_125C and a fmax of 54.50 MHz against a 58.8 MHz
-# constraint.
+# Setting RSZ_CORNERS / PNR_CORNERS to ["nom_slow_1p08V_125C"] made the
+# resizer load ONE corner:
 #
-# RSZ_CORNERS is LibreLane's own key for this: 'Resizer step-specific
-# override for PNR_CORNERS' (librelane/steps/common.py:471), read at
-# librelane/steps/openroad.py:2585 as
-# 'corners=self.config["RSZ_CORNERS"] or self.config["STA_CORNERS"]'.
-# The acceptance test is
-# 'timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0'.
-WANTED_RSZ_CORNERS = ["nom_slow_1p08V_125C"]
-
-# The PnR STEPS must use the same corner the resizer repairs.
+#     + define_corners nom_slow_1p08V_125C
 #
-# The PnR steps use "PNR_CORNERS or [DEFAULT_CORNER]"
-# (librelane/steps/openroad.py:361), and DEFAULT_CORNER is
-# nom_typ_1p20V_25C -- the corner where this design has +5.34 ns of
-# slack. So the placer optimises for a corner the chip is not judged
-# on, and the resizer's repairs -- made against the slow corner -- are
-# then placed by a placer optimising for a different one.
+# It repaired setup there, and the setup count moved 17 -> 12 -> 37 as
+# the wire-length cap moved 200 -> 350. But the resizer NEVER LOADED THE
+# FAST CORNER, and the fast corner is where HOLD is judged:
 #
-# MEASURED: the first build with RSZ_CORNERS set and PNR_CORNERS
-# absent finished with 12 setup violations at the slow corner, all
-# from ONE startpoint, while the resizer's own STA reported "No setup
-# violations found". The two STAs disagreeing is the evidence that the
-# discrepancy is not in the resizer.
-WANTED_PNR_CORNERS = ["nom_slow_1p08V_125C"]
+#     timing__hold_vio__count                       = 8,674
+#     timing__hold__wns__corner:nom_fast_1p32V_m40C = -0.1766 ns
+#     timing__hold_vio__count__corner:nom_slow      = 0
+#
+# 8,667 of the 8,674 are at nom_fast_1p32V_m40C. The CI's own deferred
+# errors named BOTH gates:
+#
+#     Setup violations found in the following corners:
+#     * nom_slow_1p08V_125C
+#     Hold violations found in the following corners:
+#     * nom_fast_1p32V_m40C
+#     * nom_typ_1p20V_25C
+#
+# THE PROOF, from CI run 48857041916, which had no corner override so
+# RSZ_CORNERS fell back to STA_CORNERS (all three):
+#
+#     + define_corners nom_fast_1p32V_m40C nom_slow_1p08V_125C nom_typ_1p20V_25C
+#     [INFO RSZ-0046] Found 8839 endpoints with hold violations.
+#
+# So with all three corners the resizer SEES the hold endpoints. With the
+# single-corner override it cannot: at the slow corner hold slack is
+# +0.059 ns and it reports "[INFO RSZ-0033] No hold violations found".
+#
+# Both keys must therefore be ABSENT so the resizer uses STA_CORNERS =
+# all three -- which is what the released, passing design used (it had no
+# corner keys at all).
+#
+# THE ACCEPTANCE TESTS ARE BOTH NUMBERS:
+#     timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0
+#     timing__hold_vio__count                            == 0
+WANTED_RSZ_CORNERS = None
+WANTED_PNR_CORNERS = None
 
 # The power grid must not use TopMetal1.
 #
