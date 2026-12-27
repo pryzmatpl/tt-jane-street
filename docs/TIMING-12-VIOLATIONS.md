@@ -509,3 +509,32 @@ far as a flow setting can take it.
 0 violations and the worst path is −0.4535 ns. What is now measured is
 that the *cap* has taken the shallow-violation regime to its limit, and
 what remains is the long-net design issue.
+
+
+## The slack margin is NOT the lever: measured, and it is a no-op
+
+The post-GRT resizer at step 44 repairs against parasitics it *estimates*
+from the global route, and it reported "No setup violations found" while
+signoff found 37 violations and a worst path of −0.4535 ns. So the obvious
+next move was its setup margin — `GRT_RESIZER_SETUP_SLACK_MARGIN`, which
+defaults to 0.025 ns and reaches OpenROAD as
+`repair_timing -setup_margin`.
+
+**It was set to 0.5 ns — the measured gap plus a little — and MEASURED,
+and it is a no-op:**
+
+```
++ repair_timing -verbose -setup -setup_margin 0.5 -max_buffer_percent 50.0
+[INFO RSZ-0098] No setup violations found
+```
+
+With the margin at 0.5 ns the resizer still sees the design as clean.
+So the resizer's *estimate* is not 0.45 ns rosier than the extracted
+signoff — it is more than 0.5 ns rosier, and the margin would have to be
+pushed much further to bite.
+
+**So the margin is reverted to its default**, and the measurement is
+recorded here rather than the change left in. What it establishes is
+that the gap is in the *parasitics*, not in the margin: the resizer's
+`estimate_parasitics -global_routing` cannot see what the extracted SPEF
+sees, and no margin small enough to be safe fixes that.
