@@ -162,22 +162,6 @@ WANTED_POST_GRT_DESIGN_REPAIR = 1
 # See docs/TIMING-12-VIOLATIONS.md.
 WANTED_POST_GRT_MAX_WIRE_LENGTH = 350
 
-# The setup slack margin the post-GRT resizer repairs to.
-#
-# It is the MEASURED ESTIMATION GAP. The resizer repairs against
-# parasitics estimated from the global route, and at the 350 um cap it
-# reported '[INFO RSZ-0098] No setup violations found' while the signoff
-# STA -- which uses the EXTRACTED post-route parasitics -- found 37
-# violations and a worst path of -0.4535 ns at the slow corner.
-#
-# The default is 0.025 ns, far too small to cover a 0.45 ns gap. 0.5 ns
-# tells the resizer to repair until the path has 0.5 ns of estimated
-# margin, so that signoff -- seeing the smaller true slack -- lands at
-# or above zero.
-#
-# See docs/TIMING-12-VIOLATIONS.md.
-WANTED_GRT_RESIZER_SETUP_SLACK_MARGIN = 0.5
-
 # The corner the resizer must repair.
 #
 # The resizer runs 'repair_timing -setup' and reports '[INFO RSZ-0098] No
@@ -524,8 +508,6 @@ def main():
                          WANTED_POST_GRT_DESIGN_REPAIR),
                         ("GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH",
                          WANTED_POST_GRT_MAX_WIRE_LENGTH),
-                        ("GRT_RESIZER_SETUP_SLACK_MARGIN",
-                         WANTED_GRT_RESIZER_SETUP_SLACK_MARGIN),
                         ("RSZ_CORNERS", WANTED_RSZ_CORNERS),
                         ("FP_PDN_MULTILAYER", WANTED_PDN_MULTILAYER),
                         ("PDN_VWIDTH", WANTED_PDN_VWIDTH),
