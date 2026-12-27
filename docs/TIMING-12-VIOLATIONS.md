@@ -538,3 +538,77 @@ recorded here rather than the change left in. What it establishes is
 that the gap is in the *parasitics*, not in the margin: the resizer's
 `estimate_parasitics -global_routing` cannot see what the extracted SPEF
 sees, and no margin small enough to be safe fixes that.
+
+## A SECOND failing gate: 8,674 hold violations, and the corner override is why
+
+Everything above is about `timing__setup_vio__count`. The CI's own deferred
+errors name **two** gates:
+
+```
+One or more deferred errors were encountered:
+Setup violations found in the following corners:
+* nom_slow_1p08V_125C
+Hold violations found in the following corners:
+* nom_fast_1p32V_m40C
+* nom_typ_1p20V_25C
+```
+
+The hold gate is not in any earlier note, and it is much bigger:
+
+| metric | value |
+|---|---|
+| `timing__hold_vio__count` | **8,674** |
+| `timing__hold__wns__corner:nom_fast_1p32V_m40C` | **−0.1766 ns** |
+| `timing__hold_vio__count__corner:nom_fast_1p32V_m40C` | 8,667 |
+| `timing__hold_vio__count__corner:nom_typ_1p20V_25C` | 7 |
+| `timing__hold_vio__count__corner:nom_slow_1p08V_125C` | **0** |
+
+### The mechanism: the resizer can only see one corner
+
+`RSZ_CORNERS` and `PNR_CORNERS` were set to `["nom_slow_1p08V_125C"]`, which
+made the resizer run
+
+```
++ define_corners nom_slow_1p08V_125C
+```
+
+**one corner** — the corner where hold is CLEAN (+0.059 ns slack). The fast
+corner, where 8,667 of the 8,674 hold violations are, is never loaded, so
+the resizer reports
+
+```
+[INFO RSZ-0033] No hold violations found.
+```
+
+and repairs nothing.
+
+### The proof, from the CI run that had NO override
+
+CI run 48857041916 had no corner keys, so the resizer fell back to
+`STA_CORNERS` — all three:
+
+```
++ define_corners nom_fast_1p32V_m40C nom_slow_1p08V_125C nom_typ_1p20V_25C
+[INFO RSZ-0046] Found 8839 endpoints with hold violations.
+```
+
+It saw 8,839 hold endpoints and repaired them down to 83. With the
+single-corner override it cannot see them at all.
+
+### The fix
+
+The corner override is **removed** — both keys, back to `STA_CORNERS` = all
+three, which is what the released passing design used (it had no corner
+keys at all). The 350 µm wire-length cap stays.
+
+**The acceptance tests are BOTH numbers:**
+
+```
+timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0
+timing__hold_vio__count                            == 0
+```
+
+**Not claimed:** that removing the override closes either gate. With all
+three corners and no cap change, CI run 48857041916 had 17 setup and 0
+hold. The combination *all three corners + the 350 µm cap* has never been
+run; that run is the measurement.
