@@ -240,3 +240,140 @@ to try.
   and TopMetal1 is a forbidden layer on this PDK. The design now has
   three routing layers where the release had four, and the released
   design's +5.042 ns is therefore **not** a comparable measurement.
+
+
+## The actual root cause: the nets are long because the die is wide and
+## the design has only three routing layers
+
+Everything above is a symptom of one thing, and it is measured.
+
+**The longest nets in the design span nearly the whole die.**
+
+| net | span |
+|---|---|
+| `uio_out[6]` | 1,668.2 µm |
+| `net4651` | 1,668.2 µm |
+| `uio_out[1]` | 1,653.8 µm |
+| `uio_oe[1]` | 1,639.4 µm |
+| `net6153` | 1,675.4 µm |
+| **`net4590`** (the `pc[5]` net) | **712.8 µm** |
+
+The die is **1,724.16 µm** wide. 2,335 nets span more than 400 µm.
+
+**Why they are that long.** The program counter's bits are read from the
+instruction memory, and the memory is a bank of flip-flops spread
+across the die. `pc[5]` has to travel from wherever its register landed
+to wherever the memory's read mux landed — and with four engines each
+having a 64-word memory, that mux is in the middle of the design while
+the PC registers are wherever the placer put them.
+
+**And the slew limit is what turns a long net into a violation.** The
+library's own limit is
+
+```
+default_max_transition : 2.5074;
+```
+
+and a minimum-size `buf_1` driving a long net blows straight through it.
+Measured on the paths in the 4,671 µm run:
+
+| net | load | slew | limit |
+|---|---|---|---|
+| `_43239_/Y` | 0.448 pF | **5.739 ns** | 2.5074 ns |
+| `_43590_/Y` | 0.323 pF | **4.798 ns** | 2.5074 ns |
+| `fanout4590/X` | 0.327 pF | 1.691 ns | 2.5074 ns |
+
+So a net can be roughly **350 µm** long before a `buf_1` breaks the slew
+limit. The `pc[5]` net at 712 µm is twice that.
+
+### The four routing layers the released design had, and the three this
+### one has
+
+This is the part that makes the released design's timing **not
+comparable**:
+
+| | routing layers | precheck |
+|---|---|---|
+| released (`v1.0-tapeout`) | Metal2, Metal3, Metal4, **TopMetal1** | **fails** — 767 TopMetal1 shapes |
+| current | Metal2, Metal3, Metal4 | **passes** |
+
+TopMetal1 is **forbidden** on this PDK by the precheck:
+
+```python
+# tt-support-tools/precheck/precheck.py:238
+forbidden_layers["ihp-sg13cmos5l"] = ["TopMetal1.drawing", "TopMetal1.pin", "TopMetal1.label"]
+```
+
+and the check is over the whole GDS, not per-cell:
+
+```python
+layout_index = layout.find_layer(layer_info.layer, layer_info.data_type)
+if layout_index is not None:
+    raise PrecheckFailure(f"Forbidden layer {layer} found in {gds}")
+```
+
+So the released design's **+5.042 ns** was achieved with a fourth
+routing layer that this design is not allowed to use. It is not a
+target to aim at; it is a measurement from a different, submittable-
+impossible design.
+
+### What has to change, and it is not a flow setting
+
+The nets have to get shorter, and the levers are all in the design:
+
+1. **The instruction memory is the problem.** A 64-word × 32-bit
+   register file per engine is 2,048 flip-flops per engine and it is
+   spread over the die. Reading `instr_mem[pc]` is therefore a
+   cross-die mux, and the PC bits are the nets that travel.
+2. **The IHP SRAM macros are allowed** on this shuttle, and the
+   competition's own brief says so: *"For instruction memory, SRAM can
+   be more area-efficient than flip-flops, and IHP SRAM macros are
+   allowed, including more than one, as long as everything fits and
+   passes the Tiny Tapeout precheck."* A macro would put the memory in
+   one place and shorten every fetch net.
+
+   **MEASURED, this is available and it fits.** The PDK ships the SRAM
+   library (`libs.ref/sg13cmos5l_sram`), and the precheck has no
+   SRAM-specific rule -- `SRAM.drawing`, `SRAM.label` and
+   `SRAM.boundary` are in `valid_layers_ihp_sg13cmos5l`, and
+   `precheck.py` contains no SRAM check at all.
+
+   Each engine needs 64 words × 32 bits = 2,048 bits, and there is a
+   one-port macro of exactly that shape and size:
+
+   | macro | size (µm) | note |
+   |---|---|---|
+   | `RM_IHPSG13_1P_64x64_c2_bm_bist` | **784.48 × 64.36** | 64 words × 64 bits; one engine uses half of it |
+   | `RM_IHPSG13_1P_256x32_c2_bm_bist` | 416.64 × 118.78 | four engines fit in one macro, if the ports allow |
+   | `RM_IHPSG13_1P_1024x32_c2_bm_bist` | 416.64 × 336.46 | eight engines' worth |
+
+   Four `64x64` macros is 3,138 × 64 µm of area, which fits inside the
+   8×4 tiles. The register file's 8,192 flip-flops — the design's
+   dominant area cost, per `docs/AREA-BUDGET.md` — become four macros,
+   and **every instruction-fetch net becomes a macro output pin
+   instead of a cross-die mux.**
+
+   **This is not claimed to be the fix.** It is the measured next
+   candidate, and it changes the RTL, so it has to be built and
+   measured.
+3. **The die does not have to be 1,724 µm wide.** The competition's
+   budget is 8×4 tiles, about 1.0 mm², and the die is currently
+   1.225 mm². A squarer die has shorter average nets.
+
+Option 2 is the one the competition points at, and it is the one that
+attacks the cause rather than the symptom.
+
+### The honest summary of where this stands
+
+| | measured |
+|---|---|
+| the precheck | **PASSES**, `PRECHECK_RC=0`, every check green |
+| the 12 setup violations | root-caused to the resizer's own buffers, and to the long nets underneath them |
+| the fix that was tried (cap 4,671 µm) | **measured worse**: 149 violations, 393 slew violations |
+| the cap that is in place (200 µm) | 12 violations, **0** slew violations |
+| the slow-corner gate | **still open** — 12 violations, need 0 |
+
+**What is NOT claimed:** that the chip is timing-closed. It is not. The
+precheck passes and the geometry is clean and the DRC is clean, but the
+slow corner misses by 1.32 ns and the fix for that has to come from
+shortening the design's nets, not from another number in the config.
