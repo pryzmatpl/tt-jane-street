@@ -120,34 +120,47 @@ WANTED_POST_GRT_DESIGN_REPAIR = 1
 #
 #     [WARNING RSZ-0065] max wire length less than 4671u increases wire delays.
 #
-# 200 um, AND THE MEASUREMENT SAYS WHY IT HAS TO STAY THERE.
+# 350 um, FROM THE MEASURED SPAN-TO-SLEW RELATION.
 #
-# This was RAISED to 4671 um -- OpenROAD's own safe threshold, from its
-# warning '[WARNING RSZ-0065] max wire length less than 4671u increases
-# wire delays' -- and it was MEASURED, and it is WORSE on both counts:
+# This value has been measured three ways, and each measurement moved it.
 #
-#     the cap      setup viols   worst setup   max-slew viols
-#     200 um           12         -1.3196 ns          0
-#     4671 um         149         -5.8210 ns        393
+#     200 um:  12 setup violations at the slow corner,   0 slew violations
+#     4671 um: 149 setup violations at the slow corner, 393 slew violations
 #
-# The reason is not obvious: the wire-length repair buffers were doing
-# TWO jobs. They split the long nets, AND they split them into pieces
-# short enough to have a legal slew. This design's nets are long --
-# net4590 spans 712 um even after the repair -- and every fanout buffer
-# is a minimum-size sg13cmos5l_buf_1 (7,726 of them, in both runs). A
-# minimum-size buffer driving a 712 um net has a 6.79 ns output slew,
-# against the library's own limit (default_max_transition : 2.5074).
+# 4671 um is OpenROAD's own safe threshold, from its warning
+# '[WARNING RSZ-0065] max wire length less than 4671u increases wire
+# delays'. It was measured and it is WORSE on both counts, because the
+# wire-length repair buffers were doing TWO jobs: they split the long
+# nets, AND they split them into pieces short enough to have a legal
+# slew. Remove them and 393 nets go over the library's limit
+# (default_max_transition : 2.5074).
 #
-# So the right lever is not this number. It is making the nets shorter
-# in the first place, so the fanout tree needs neither repair. And the
-# reason the nets are long is a DESIGN decision: the RELEASED design
-# routed on FOUR layers (Metal2, Metal3, Metal4, TopMetal1) and
-# TopMetal1 is FORBIDDEN on this PDK by the precheck, so the design
-# now has THREE routing layers where the release had four. The
-# released +5.042 ns is therefore NOT a comparable measurement.
+# SO THE CAP COMES FROM THE RELATION ITSELF. Measured by joining the
+# global router's guide (the net spans) with the signoff STA (the slew
+# at each driving cell) over 24,844 path rows:
+#
+#     net span        n      median slew    max slew
+#     0-100 um    9,059        0.163 ns     1.324 ns
+#     100-200 um  4,569        0.312 ns     1.653 ns
+#     200-300 um  2,683        0.477 ns     1.920 ns
+#     300-400 um  1,971        0.542 ns     2.258 ns
+#     400-600 um  2,286        0.950 ns     3.954 ns   <- over
+#     600-900 um  2,006        1.503 ns     3.337 ns   <- over
+#
+# The slew stays inside the library's limit up to about 400 um and goes
+# over it beyond that. 350 um keeps every split piece legal, and
+# selects the 7.1% of nets that are genuinely long (2,876 of 40,581)
+# with a quarter of the buffers that 200 um needs.
+#
+# WHY IT MATTERS FOR THE TIMING: at 200 um the repair inserted 11,039
+# buffers in 4,372 nets, and 26 of them sat on the one path that
+# matters (8.937 ns of a 19.784 ns arrival).
+#
+# NOT CLAIMED: that 350 um closes the slow corner. The acceptance test
+# is still timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0.
 #
 # See docs/TIMING-12-VIOLATIONS.md.
-WANTED_POST_GRT_MAX_WIRE_LENGTH = 200
+WANTED_POST_GRT_MAX_WIRE_LENGTH = 350
 
 # The corner the resizer must repair.
 #

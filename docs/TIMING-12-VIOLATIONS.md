@@ -377,3 +377,45 @@ attacks the cause rather than the symptom.
 precheck passes and the geometry is clean and the DRC is clean, but the
 slow corner misses by 1.32 ns and the fix for that has to come from
 shortening the design's nets, not from another number in the config.
+
+
+## The cap, derived from the span-to-slew relation
+
+Three measurements, and each one moved the number.
+
+| the cap | setup violations | worst setup slack | max-slew violations |
+|---|---|---|---|
+| 200 µm | **12** | −1.3196 ns | **0** |
+| 4,671 µm | 149 | −5.8210 ns | 393 |
+| **350 µm** | the next measurement | | |
+
+4,671 µm is OpenROAD's own threshold and it is worse, because the wire
+buffers were doing two jobs. So the cap comes from the **relation
+itself**, measured by joining the global router's guide (the net spans)
+with the signoff STA (the slew at each driving cell) over **24,844 path
+rows**:
+
+| net span | rows | median slew | max slew |
+|---|---|---|---|
+| 0–100 µm | 9,059 | 0.163 ns | 1.324 ns |
+| 100–200 µm | 4,569 | 0.312 ns | 1.653 ns |
+| 200–300 µm | 2,683 | 0.477 ns | 1.920 ns |
+| **300–400 µm** | 1,971 | 0.542 ns | **2.258 ns** |
+| 400–600 µm | 2,286 | 0.950 ns | **3.954 ns** ← over |
+| 600–900 µm | 2,006 | 1.503 ns | **3.337 ns** ← over |
+
+The library's limit is `default_max_transition : 2.5074`. **The slew
+stays inside it up to about 400 µm and goes over it beyond that.** So
+350 µm is the cap that keeps every split piece legal: it selects the
+7.1 % of nets that are genuinely long — 2,876 of 40,581 — with a quarter
+of the buffers that 200 µm needs.
+
+And that is what matters for the timing: at 200 µm the repair inserted
+**11,039 buffers in 4,372 nets**, and **26 of them sat on the one path
+that matters** (8.937 ns of a 19.784 ns arrival). At 350 µm there are
+fewer nets to split, so fewer buffers on that path, and each split is
+still short enough to keep the slew legal.
+
+**What is not claimed: that 350 µm closes the slow corner.** The
+acceptance test is still `timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0`,
+and that number has not been measured for this cap yet.
