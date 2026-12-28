@@ -41,7 +41,31 @@ module tt_um_jane_street_cocotb;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
 
+  // The power pins, for the GATE-LEVEL build only.
+  //
+  // The gate-level netlist's top module declares VPWR and VGND as INOUT
+  // power ports, and the IHP cell models gate their outputs on them:
+  //
+  //   wire power_good = (VDD === 1'b1) && (VSS === 1'b0);
+  //   assign X = power_good ? raw_X : 1'bx;
+  //
+  // So a cell whose VDD/VSS are not driven at 1/0 outputs X, and with
+  // every cell gated, the whole netlist is X. The nets have to be driven
+  // from the testbench, because the netlist itself only wires them to
+  // the top module's own power ports.
+  //
+  // The RTL has NO power ports, so this is guarded: in the RTL build the
+  // instantiation below must not name ports that do not exist.
+`ifdef USE_POWER_PINS
+  wire VPWR = 1'b1;
+  wire VGND = 1'b0;
+`endif
+
   tt_um_jane_street dut (
+`ifdef USE_POWER_PINS
+      .VPWR  (VPWR),
+      .VGND  (VGND),
+`endif
       .ui_in  (ui_in),
       .uo_out (uo_out),
       .uio_in (uio_in),

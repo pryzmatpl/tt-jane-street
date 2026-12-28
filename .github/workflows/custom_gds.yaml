@@ -119,8 +119,17 @@ jobs:
           # SHA256SUMS names the COMMITTED blobs; DIGESTS.sha256 names
           # the DECOMPRESSED artefacts, which are the flow's own
           # outputs, and whose paths are repo-root-relative.
+          #
+          # BOTH checks run from the repository ROOT, because the paths
+          # inside the two files are repo-root-relative. The committed
+          # blobs were previously checked with `cd submission &&`, which
+          # made git-relative paths resolve as `submission/submission/...`
+          # -- every entry failed to open, the job exited 1, and the
+          # precheck, gl_test and viewer jobs were all skipped. The
+          # artefacts themselves were fine; the CHECK was reading them
+          # from the wrong directory.
           echo "=== the committed blobs ==="
-          ( cd submission && sha256sum -c SHA256SUMS )
+          sha256sum -c submission/SHA256SUMS
           echo
           echo "=== the decompressed artefacts, against the flow's own digests ==="
           sha256sum -c submission/DIGESTS.sha256

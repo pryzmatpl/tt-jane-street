@@ -261,7 +261,7 @@ test-cocotb-gates: gate-cellmodels
 	        SIM=icarus TOPLEVEL_LANG=verilog \
 	        VERILOG_SOURCES="$$SRC" \
 	        TOPLEVEL=tt_um_jane_street_cocotb MODULE=test \
-	        COMPILE_ARGS="-g2012" && \
+	        COMPILE_ARGS="-g2012 -DUSE_POWER_PINS" && \
 	    $(PYTHON) $(ROOT)/test/check_results.py results.xml; \
 	else \
 	    echo "SKIP  the gate-level cocotb test (no cocotb on this machine)"; \
