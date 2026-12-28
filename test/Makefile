@@ -126,6 +126,7 @@ test-rtl:
 test-protocols:
 	@$(PYTHON) $(ROOT)/test/test_protocols.py
 	@$(PYTHON) $(ROOT)/test/test_protocol_examples.py
+	@$(PYTHON) $(ROOT)/tools/check_engine_capabilities.py
 
 # ── the assembler against the RTL ────────────────────────────────────
 #
