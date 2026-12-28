@@ -22,7 +22,12 @@
 set -uo pipefail
 
 REPO="${JANE_REPO:-$HOME/.jaisiu/workspace/tt-jane-street}"
-FASM_DIR="${1:-$HOME/.jaisiu/workspace/fpga-jane-street/build/route2}"
+# The router writes the .fasm into the REPOSITORY's own build tree
+# (fpga/build/route2/jane.fasm).  The old default pointed at the
+# sibling workspace fpga-jane-street/ that the FPGA front left behind;
+# that directory has no .fasm and never will, so this script aborted
+# with "no .fasm" even after a successful route.
+FASM_DIR="${1:-$REPO/fpga/build/route2}"
 TOOLCHAIN="${OPENXC7_HOME:-$HOME/jtag-work/oxc7}"
 DB_ROOT="$TOOLCHAIN/share/nextpnr/external/prjxray-db/zynq7"
 DEVICE="xc7z010clg400-1"
