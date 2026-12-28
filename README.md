@@ -422,6 +422,14 @@ tools/
 
 programs/     example protocol programs
 
+fpga/         the FPGA front -- the SAME RTL, on an ALINX AX7010
+  README.md      what it proves, and the measured router/placer choices
+  build.sh       yosys -> nextpnr -> fasm2frames -> xc7frames2bit
+  validate.sh    load it over JTAG and run the two-program property test
+  rtl/           the JTAG bridge, the BSCANE2 scan path, the host tool
+  synth/         the yosys script and the Xilinx constraints
+  tb/            the two programs the property test compares
+
 test/
   run_tests.py  the assembler tests (no simulator needed)
   test_jas.py   the same tests, for pytest
@@ -432,10 +440,36 @@ test/
 docs/
   ARCHITECTURE.md  how the chip works
   VERIFICATION.md  how it is verified, and what is not
+  BLOG.md          the project write-up
   AREA-BUDGET.md   why the design is the size it is
   FLOW-STATUS.md   the physical flow: what closed, what did not
   TOOLCHAIN.md     the two toolchain upgrades the flow needed
 ```
+
+## The FPGA front
+
+The design's central claim is falsifiable: **load two different
+programs into the same chip and it must produce two different
+waveforms.**
+
+`fpga/` tests exactly that, on a real board (an ALINX AX7010,
+Zynq-7000 `xc7z010-clg400`), over JTAG. It loads the bitstream, loads
+program A and program B — differing only in their delay fields — and
+compares the two duty cycles.
+
+The FPGA top level instantiates the chip **verbatim**: `fpga/synth/
+synth.ys` reads `../src/pio.sv` and `../src/project.sv`, this
+repository's own sources. There is no second copy of the RTL, so the
+bitstream cannot drift away from the chip being submitted.
+
+See [fpga/README.md](fpga/README.md).
+
+## A write-up of the project
+
+[docs/BLOG.md](docs/BLOG.md) is the project write-up: the architecture,
+the timing fight and what the numbers were, the bit-period defect that
+would have silently shipped the wrong baud rates, the gate-level
+finding that had to be retracted, and what is **not** verified.
 
 ## Licence
 

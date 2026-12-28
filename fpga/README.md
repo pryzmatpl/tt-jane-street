@@ -1,0 +1,163 @@
+# The FPGA front — the same RTL, on a real board
+
+The Jane Street chip is a **protocol emulator**: the protocol lives in a
+*program* loaded into the chip, not in hardwired controllers.  The
+design's central claim is therefore falsifiable on a board:
+
+> load two different programs into the same silicon and the chip must
+> produce two different waveforms.
+
+That is what `fpga/validate.sh` tests, on an ALINX AX7010 (Zynq-7000
+`xc7z010-clg400`), over JTAG.
+
+**What this does and does not prove is stated up front, because the
+difference matters.**  A Zynq-7000 is 28 nm Xilinx FPGA fabric; the
+Jane Street die is 130 nm IHP standard cells.  Running the RTL on the
+board proves the **logic** is right on real silicon.  It proves nothing
+about the taped-out die's timing, power, area or foundry DRC — those
+are in this repository's own docs, measured on the real flow.
+
+---
+
+## The RTL is the same RTL
+
+This is the part that makes the FPGA proof worth anything.
+
+`fpga/synth/synth.ys` reads:
+
+```
+read_verilog -sv ../src/pio.sv
+read_verilog -sv ../src/project.sv
+```
+
+— **this repository's own sources**, the same files the Tiny Tapeout
+flow reads and the same files the gate-level netlist was built from.
+
+There is no second copy of the RTL anywhere in the FPGA flow.  If a
+change lands in `src/`, the FPGA picks it up on the next build and
+nothing else has to be edited.  A port that were a re-implementation
+would prove nothing about the chip being submitted; this one is not.
+
+The two files the FPGA *does* own are the board around the chip:
+
+| file | what it is |
+|---|---|
+| `fpga/rtl/jane_top_x.v` | the FPGA top level: clock, reset, host bus, protocol pins, and the BSCANE2 scan path |
+| `fpga/rtl/jane_jtag_bridge_x.v` | the bridge from the chip's 4-bit nibble-wide host bus to the JTAG master |
+| `fpga/rtl/jane_jtag.cpp` | the host-side JTAG tool (C++), linked against openFPGALoader's own objects |
+
+---
+
+## The flow
+
+```
+yosys          -> build/jane.json      the netlist
+nextpnr-xilinx -> build/jane.fasm     place & route, + build/report.json
+fasm2frames    -> build/jane.frames   the configuration frames
+xc7frames2bit  -> build/jane.bit      the bitstream
+```
+
+```bash
+./fpga/build.sh          # on the host, with the openXC7 toolchain
+./fpga/validate.sh       # load it over JTAG and run the two programs
+```
+
+`validate.sh` does five things:
+
+1. loads the bitstream into the PL over JTAG;
+2. reads the JTAG chain back, proving the board is there and the
+   bitstream is loaded;
+3. assembles **program A** and **program B** with this repository's own
+   assembler (`tools/jas.py` — the same one the tape-out would use);
+4. loads each program into engine 0 over JTAG and samples the protocol
+   pin;
+5. **compares the two duty cycles.**
+
+Step 5 is the test.  The two programs differ *only* in their delay
+fields — same side-set, same loop, same pin.  If the chip produced the
+same waveform for both, it would be running a hardwired protocol and
+the design would be pointless.  The threshold (the two duty cycles must
+differ by at least 0.20) is stated in the script and printed with the
+result.
+
+The JTAG sampling rate is much slower than the chip's 50 MHz clock, so
+the samples are a **sparse** view of the waveform, not a scope capture.
+That is why the property tested is the duty cycle over many samples,
+not an exact edge count.
+
+---
+
+## The board
+
+Confirmed present, over JTAG, with `openFPGALoader --detect`:
+
+```
+index 0:
+	idcode   0x4ba00477
+	type     ARM cortex A9
+	irlength 4
+index 1:
+	idcode 0x3722093
+	manufacturer xilinx
+	family zynq
+	model  xc7z010
+	irlength 6
+```
+
+The cable is a Digilent HS2 on an FT232H (`0403:6014`, bus 005 device
+002).  The bitstream goes into the PL's **volatile** configuration: a
+Zynq-7000's QSPI flash cannot be written from the JTAG side
+(openFPGALoader says so outright), so the design has to be reloaded
+after every power cycle until a PS boot image takes over.
+
+---
+
+## The measurements that shaped the flow
+
+These are the choices that were **measured**, not defaulted.  Each is
+overridable so it can be re-measured.
+
+| choice | what was measured |
+|---|---|
+| `--router router2` | `router1` ran for **19 h 09 m** and never converged: router iteration 99,000, with the overused-net count oscillating between **280 and 500** instead of falling toward zero.  `router2` converges. |
+| `--placer sa` | the heap placer **stalled** on this design: four analytical iterations, then no progress for over **thirteen minutes** on a 16085-cell design.  The CORDIC sibling's board build used the heap placer and converged, but that design is ~10× smaller (~1500 cells; most of the difference being the 8192 flip-flops of the engine bank's instruction memory). |
+| `--threads 16` | with all 24 host cores, nextpnr **dies part way through the routing with no error message** — the process just goes away.  Four threads routes the same design without trouble; 16 is the middle ground. |
+
+Override any of them:
+
+```bash
+NPNR_ROUTER=router1 NPNR_PLACER=heap NPNR_THREADS=4 ./fpga/build.sh
+```
+
+The design's size, measured by nextpnr on `xc7z010clg400-1`:
+
+```
+SLICE_LUTX:    8065/  17600    45%
+SLICE_FFX:    8973/  35200    25%
+```
+
+— 17 169 cells placed.  The flip-flops are the instruction memory: four
+engines × 32 words × 32 bits = 4096 bits of program storage, plus the
+engine state.
+
+---
+
+## The clock, stated honestly
+
+The chip is timed for **40 MHz** (25 ns) on the ASIC side, because
+that is what closed the slow corner on the IHP 130 nm flow.
+
+The AX7010's oscillator is 50 MHz, and `build.sh` targets 50 MHz by
+default.  **The FPGA is not timed at the ASIC's 40 MHz**, and the
+`nextpnr` report says so:
+
+```
+Info: Max frequency for clock 'u_bridge.clk': 56.77 MHz (PASS at 50.00 MHz)
+```
+
+The protocol's timing is the `DELAY` field of each instruction, counted
+in **clock cycles**, so the bit period is a number in the program and is
+exact at any clock rate — the chip has no internal divider.  The
+programs in `programs/` derive their periods from the chip's own
+`CLOCK_PERIOD` (see `docs/CLOCK-PERIOD-CONSISTENCY.md`), so they mean
+the same thing on the board and on the die.
