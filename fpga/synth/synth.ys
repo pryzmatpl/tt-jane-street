@@ -40,12 +40,29 @@ read_verilog -sv rtl/jane_top_x.v
 
 # The Xilinx cell library, from the OSS CAD Suite.
 #
-# yosys expands shell-style environment variables in filenames, so
-# ${CELLS_LIB} is substituted here.  build.sh sets it, with the same
-# default it had before, and it is exported rather than passed on the
-# command line so that this file stays the single place that names the
-# library.
-read_verilog -sv -lib ${CELLS_LIB}
+# THE PATH IS PASSED ON THE COMMAND LINE, NOT FROM HERE.
+#
+# yosys does NOT expand shell environment variables in a script file.
+# Measured, both forms:
+#
+#   read_verilog -sv -lib $CELLS_LIB    -> ERROR: File `$CELLS_LIB' not found
+#   read_verilog -sv -lib ${CELLS_LIB}  -> ERROR: File `${CELLS_LIB}' not found
+#
+# so a script that names the variable cannot read the library at all.
+# The shell expands it before yosys sees it, which only works for a
+# `-p` argument.
+#
+# build.sh therefore reads the library FIRST, as its own `-p`:
+#
+#   yosys -p "read_verilog -sv -lib $CELLS_LIB" -p "script synth/synth.ys"
+#
+# and this script does not name the library at all.  yosys runs the
+# `-p` arguments in order, so the library is in the design when the
+# script's first line executes.
+#
+# Why the library is needed at all: BSCANE2 is a black box that the
+# FPGA fabric implements.  yosys ships the declaration in
+# xilinx/cells_xtra.v but does not read that file automatically.
 
 hierarchy -top jane_top_x
 check -assert

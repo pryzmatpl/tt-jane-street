@@ -88,13 +88,23 @@ echo "=== 1/4 synthesis ==="
 # used straight from that tree rather than from a container image: the
 # host is shared and starting a container on it is often slow.
 export PATH="$OSS/bin:$PATH"
-export CELLS_LIB="$OSS/share/yosys/xilinx/cells_xtra.v"
+CELLS_LIB="${CELLS_LIB:-$OSS/share/yosys/xilinx/cells_xtra.v}"
 if [ ! -r "$CELLS_LIB" ]; then
     echo "the Xilinx cell library is not readable at $CELLS_LIB" >&2
     echo "set OSS_HOME to the OSS CAD Suite root" >&2
     exit 1
 fi
-yosys -q -p "script synth/synth.ys"
+# The library is read FIRST, as its own -p, because yosys does NOT
+# expand shell environment variables inside a script file.  A script
+# that names $CELLS_LIB fails with "File `$CELLS_LIB' not found" --
+# measured, both the bare and the braced form.  The shell expands it
+# here, before yosys sees it, and yosys runs the -p arguments in
+# order, so the library is in the design when synth.ys runs.
+#
+# See synth/synth.ys, which explains this at the point it matters.
+yosys -q \
+    -p "read_verilog -sv -lib $CELLS_LIB" \
+    -p "script synth/synth.ys"
 
 echo "=== 2/4 place and route (nextpnr-xilinx) ==="
 # The log goes to a file in the build directory; the directory is owned
