@@ -612,3 +612,5 @@ timing__hold_vio__count                            == 0
 three corners and no cap change, CI run 48857041916 had 17 setup and 0
 hold. The combination *all three corners + the 350 µm cap* has never been
 run; that run is the measurement.
+
+**Run 2026-12-28 01:49 UTC (all three corners + 10000 um wire cap): setup 151 (WNS -5.4311 ns), hold 0** — the hold gate is closed with the corner override removed; the setup gate is still open and the 10000 um cap is worse than the 350 um cap (37).

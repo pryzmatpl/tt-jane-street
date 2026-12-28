@@ -17,6 +17,13 @@
 # what the CI's gl_test job does ("cp tt_submission/*.v
 # test/gate_level_netlist.v"), and what makes this a gate-level run of
 # the shipped design rather than of an old one.
+#
+# IT USES THE REPOSITORY'S OWN TARGET, `make GATES=yes
+# test-cocotb-gates`. That target already knows how to stage the PDK's
+# cell models and patch them, how to find cocotb's Makefile.sim across
+# cocotb versions, and how to run the check on results.xml. Reimplementing
+# it here would be a second implementation that can disagree with the
+# first -- and the first is the one CI runs.
 set -uo pipefail
 
 REPO=/home/piotro/.jaisiu/workspace/tt-jane-street
@@ -31,14 +38,11 @@ sha256sum "$REPO/test/gate_level_netlist.v"
 
 echo
 echo "=== build the gate-level image ==="
-# --no-cache: the image is built from the flow image and the tool setup
-# scripts, and a cached layer from an earlier attempt is exactly what
-# makes a stale image look like a working one.
-docker build --no-cache -f "$REPO/tools/Dockerfile.gltest" -t "$IMAGE" "$REPO" 2>&1 | tail -12
+docker build --no-cache -f "$REPO/tools/Dockerfile.gltest" -t "$IMAGE" "$REPO" 2>&1 | tail -6
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "IMAGE BUILD FAILED"; exit 1; }
 
 echo
-echo "=== run it ==="
+echo "=== run the repository's own gate-level target ==="
 docker run --rm \
   -v "$REPO:$REPO" \
   -v "$PDK:$PDK" \
@@ -51,24 +55,16 @@ docker run --rm \
     echo "--- the tools ---"
     command -v iverilog
     command -v make
-    command -v sed
-    cd "$REPO/test" || exit 1
-    rm -rf sim_build results.xml
-    make clean >/dev/null 2>&1
-    export PYTHONPATH="$REPO/test:${PYTHONPATH:-}"
-    CM="$(python3 "$REPO/test/cocotb_makefiles.py")"
-    echo "cocotb makefile: $CM"
-    SRC_FILES="$(grep -m1 "^VERILOG_SOURCES" "$CM/Makefile.sim" | sed "s/^[^:]*://" | tr -d "\"")"
-    echo "sources: $SRC_FILES"
-    make -f "$CM/Makefile.sim" \
-        SIM=icarus TOPLEVEL_LANG=verilog \
-        VERILOG_SOURCES="$SRC_FILES" \
-        TOPLEVEL="'"$TOP"'_cocotb" MODULE=test \
-        COMPILE_ARGS="-g2012" 2>&1 | tail -45
+    echo "--- the PDK the cell models come from ---"
+    export PDK_ROOT="$PDK"
+    ls "$PDK_ROOT" | head -3
+    cd "$REPO" || exit 1
+    rm -rf test/sim_build test/results.xml
+    make -C test GATES=yes test-cocotb-gates 2>&1 | tail -60
     echo "MAKE_RC=${PIPESTATUS[0]}"
     echo "--- the result ---"
-    if [ -f results.xml ]; then
-      python3 "$REPO/test/check_results.py" results.xml
+    if [ -f test/results.xml ]; then
+      python3 test/check_results.py test/results.xml
       echo "CHECK_RC=$?"
     else
       echo "NO results.xml"

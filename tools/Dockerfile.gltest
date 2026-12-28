@@ -32,6 +32,8 @@ RUN apt-get update \
         python3 \
         python3-pip \
         python3-venv \
+        python3-dev \
+        libpython3-dev \
         make \
         sed \
         grep \
@@ -53,7 +55,14 @@ ENV PATH=/opt/gltest-venv/bin:$PATH
 
 # The VPI module cocotb needs is built at install time; this makes sure
 # it exists and that the simulator is the one it was built against.
+#
+# cocotb's makefile looks for libpython with find_libpython, and the
+# venv does not have one -- the interpreter is the SYSTEM python, so
+# find_libpython has to be pointed at the system libpython explicitly.
+# Without it the build stops with "find_libpython was not able to find a
+# libpython in the current Python environment".
 RUN ls /opt/gltest-venv/lib/python3*/site-packages/cocotb/libs/ \
     && iverilog -V 2>&1 | head -1 \
     && make --version | head -1 \
-    && sed --version | head -1
+    && sed --version | head -1 \
+    && python3 -c "import find_libpython; print('libpython:', find_libpython.find_libpython())"
