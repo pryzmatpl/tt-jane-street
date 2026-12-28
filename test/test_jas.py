@@ -166,13 +166,22 @@ def test_the_protocol_pins_are_numbered_the_way_the_chip_numbers_them():
 
 
 def test_the_protocol_specific_names_are_aliases():
-    """SPI and I2C programs name pins by their protocol role."""
-    assert jas.parse_pin("SCLK") == jas.parse_pin("TX0")
-    assert jas.parse_pin("MOSI") == jas.parse_pin("TX1")
+    """SPI and I2C programs name pins by their protocol role.
+
+    THE DATA LINE IS PIN 0 AND THE CLOCK IS PIN 1, and that is not a
+    choice: the engine's OUT writes the level into side-set bit 0 only,
+    so a data bit can only land on pin 0.  The side-set's value comes
+    from the auxiliary word and can drive any pin -- but only a literal
+    level, not the OSR.  So every protocol program puts its DATA on TX0
+    and its CLOCK on TX1; the aliases follow, and they are the opposite
+    way round from the first version of this test.
+    """
+    assert jas.parse_pin("MOSI") == jas.parse_pin("TX0")
+    assert jas.parse_pin("SCLK") == jas.parse_pin("TX1")
     assert jas.parse_pin("MISO") == jas.parse_pin("RX0")
     assert jas.parse_pin("CS_N") == jas.parse_pin("TX2")
-    assert jas.parse_pin("SCL") == jas.parse_pin("TX0")
-    assert jas.parse_pin("SDA") == jas.parse_pin("TX1")
+    assert jas.parse_pin("SDA") == jas.parse_pin("TX0")
+    assert jas.parse_pin("SCL") == jas.parse_pin("TX1")
 
 
 def test_an_unknown_pin_is_refused():
