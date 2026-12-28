@@ -302,7 +302,44 @@ needed the gap in one delay would have to change the hardware.
 
 ---
 
-## 6. How to check any of this yourself
+## 6. The FPGA test proves the wrong thing
+
+`fpga/validate.sh` runs the chip on real hardware — the Jane Street
+design's RTL on a Zynq-7000 board — and its test is:
+
+> Load PROGRAM A into engine 0, enable it, sample the protocol pin.
+> Load PROGRAM B into engine 0, enable it, sample the same pin.
+> **Compare the two waveforms.**
+
+and the comparison is on the **duty cycle**: program A holds the pin
+low for 3 cycles and high for 7, program B swaps them, and the two
+duty cycles must differ by at least 0.20.
+
+That is a real test of the design's central claim — that the protocol
+lives in the *program* and not in the silicon — and it is worth having.
+But it cannot catch a program that is **wrong**, only a chip that is
+**hardwired**:
+
+* a UART program that transmits one bit eight times produces a
+  perfectly good duty cycle, and the test passes;
+* a program whose data never reaches the wire produces a duty cycle of
+  0 or 1, and the test passes;
+* a program with the wrong bit order produces a duty cycle that is
+  indistinguishable from the right one, and the test passes.
+
+The UART program in this repository transmitted `0xFF` for every byte
+whose bit 0 was 1 **and the FPGA test would have passed it**.
+
+So the FPGA test and the protocol tests answer different questions, and
+both are needed:
+
+| test | question |
+|---|---|
+| `fpga/validate.sh` | is the protocol in the PROGRAM rather than in the silicon? |
+| `test/test_protocols.py` | does the program speak its protocol? |
+| `tools/check_engine_capabilities.py` | does the silicon still do what the document says? |
+
+## 7. How to check any of this yourself
 
 ```bash
 cd tt-jane-street
