@@ -428,6 +428,50 @@ $ python3 test/test_protocol_examples.py
 24/24 passed
 ```
 
+### The same protocols, on the RTL
+
+The tests above run the programs against `tools/engine.py`, which is a
+**model** of the engine written from `src/pio.sv`.  The model is
+cycle-accurate and the assembler is checked against the RTL, but
+neither of those checks that the model and the silicon agree on what a
+program *does*.
+
+So the protocols also run on the RTL itself.
+[`test/tb_protocol_dump.v`](test/tb_protocol_dump.v) loads a program
+into the real RTL over the real host bus, runs it, and writes the pin
+levels out one per cycle;
+[`tools/check_protocols_on_rtl.py`](tools/check_protocols_on_rtl.py)
+decodes that file with the **same receivers** the model tests use, and
+with `--compare-model` diffs the model's trace against the RTL's cycle
+for cycle.
+
+| Protocol | on the RTL | model vs RTL |
+|---|---|---|
+| UART 8N1 | ✅ a receiver reads 0x41 back, stop bit valid | agree |
+| SPI mode 0 | ✅ the byte comes out MSB first | agree |
+| I2C 100 kHz | ✅ SCL period 400 cycles = 100 kHz | agree |
+| Modbus RTU | ✅ byte 0x5A read back, gap 160 389 cycles | agree |
+| CAN 500 kbit/s | ✅ the start of frame is dominant | agree |
+| Manchester | ✅ transitions evenly spaced 20 cycles apart | agree |
+| PWM | ✅ high 10 002 cycles, period 40 005 cycles | agree |
+
+Three programs are deliberately **not** in that table: LIN and JTAG are
+clocked by the host and one-wire reads its own line back, so the
+testbench has to drive a host pin as well as run the program.  That
+stimulus is not built yet, and the table says so rather than counting
+them as tested.
+
+**And the RTL run found a real bug.** SPI needs two engines, and
+watching the two halves come out misaligned found it: the chip latched
+the engine index for a write when the write *started*, so a write to
+the `ENGINE` register committed against the *previous* engine, and
+`HR_ENGINE` had no offset of its own so it fell through to the PC's.
+Together those meant "load engine 1's program" put the program into
+engine 0 and moved engine 0's program counter.  The chip has four
+engines and no host could use more than one.  Both are fixed in
+`src/pio.sv`, and the commit that fixes them explains why the existing
+testbench never met it: it never addresses a second engine.
+
 ## Building and testing
 
 ```
