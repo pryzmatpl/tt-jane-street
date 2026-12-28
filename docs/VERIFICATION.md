@@ -80,6 +80,66 @@ claim would be false. The test would fail.
 
 This is the check that makes the design honest.
 
+## The FPGA — the property test on real silicon
+
+Everything above is simulation. The FPGA front is the same property
+test, run on a **real board**: an ALINX AX7010 (Zynq-7000
+`xc7z010-clg400`), driven over JTAG.
+
+It is the layer that matters most, because it is the only one where
+the answer comes from hardware rather than from a model of hardware.
+
+### The RTL is the same RTL
+
+`fpga/synth/synth.ys` reads `../src/pio.sv` and `../src/project.sv` —
+**this repository's own sources**, the same files the Tiny Tapeout flow
+reads and the same files the gate-level netlist was built from.
+
+There is no second copy of the RTL in the FPGA flow. This is the whole
+point: a port that were a re-implementation would prove nothing about
+the chip being submitted, because it would be a different chip.
+
+### What it does
+
+1. loads the bitstream into the PL over JTAG;
+2. reads the JTAG chain back, proving the board is there and the
+   bitstream is loaded;
+3. assembles **program A** and **program B** with **this repository's
+   own assembler** (`tools/jas.py`) — so the words loaded into the chip
+   are the words the tape-out would load, not a transcription;
+4. loads each program into engine 0 and samples the protocol pin;
+5. **compares the two duty cycles.**
+
+The two programs differ only in their delay fields, exactly as in the
+simulation property test. If the chip produced the same waveform for
+both, the test fails.
+
+### What it does NOT prove
+
+Stated here as firmly as anywhere, because a board result invites
+over-reading:
+
+- A Zynq-7000 is **28 nm Xilinx FPGA fabric**. The Jane Street die is
+  **130 nm IHP standard cells**. The board proves the **logic** is
+  right on real silicon. It proves **nothing** about the taped-out
+  die's timing, power, area or foundry DRC — those are measured on the
+  real flow, and recorded in
+  [`submission-readiness-2027-01-18.md`](submission-readiness-2027-01-18.md).
+- The JTAG sampling rate is much slower than the chip's clock, so the
+  samples are a **sparse** view of the waveform, not a scope capture.
+  That is why the property tested is the duty cycle over many samples
+  rather than an exact edge count.
+
+The board was confirmed present over JTAG before any bitstream existed:
+
+```
+index 0:  idcode 0x4ba00477   ARM cortex A9
+index 1:  idcode 0x3722093    xilinx zynq xc7z010
+```
+
+See [`fpga/README.md`](../fpga/README.md) for the flow and for the
+measured router, placer and thread choices.
+
 ## What is not verified
 
 Stated plainly, because a write-up that overclaims is worse than one
@@ -100,6 +160,9 @@ that does not:
   specifications and checked for assembly and for their shape, but they
   have not been captured on a logic analyser and compared against a
   reference implementation.
+- **The FPGA proof says nothing about the die.** It runs the RTL on
+  28 nm FPGA fabric, not on the 130 nm standard-cell die. It is a
+  check on the *logic*, not on the *layout*.
 
 ## Gate-level simulation
 
