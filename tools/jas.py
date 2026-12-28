@@ -142,17 +142,66 @@ PINS = {
 # The protocol-specific names. These are aliases for the pins above, so
 # a program can say CS_N instead of TX2 and still mean the same pin.
 #
-#   SPI:  SCLK on TX0, MOSI on TX1, MISO on RX0, CS_N on TX2
-#   I2C:  SCL on TX0, SDA on TX1, SDA_IN on RX0
+# THE DATA LINE IS ALWAYS PIN 0, AND THAT IS NOT A CHOICE
+#
+# The engine's OUT sets the side-set's MASK from its auxiliary word, but
+# writes the LEVEL into side-set bit 0 only -- src/pio.sv:
+#
+#     if (op == OP_OUT) begin
+#         applied_side_val = '0;
+#         applied_side_val[0] = osr[0];
+#     end
+#
+# So OUT can put a data bit on PIN 0 and on no other pin: with the mask
+# on pin 1 the level lands in bit 0, and pin 1 is driven LOW for every
+# data bit.  The SIDE-SET, whose value comes from the auxiliary word,
+# CAN name any pin -- but only a LITERAL level, not the OSR.
+#
+# So every protocol program puts its DATA line on TX0 (pin 0) and its
+# CLOCK on TX1 (pin 1), where the side-set can drive it to a literal.
+# The chip's pin map is deliberately flat, so this is the program's
+# choice -- but it is the same choice every time, because it is the
+# only one that works.
+#
+#   SPI:  MOSI on TX0, SCLK on TX1, MISO on RX0, CS_N on TX2
+#   I2C:  SDA on TX0, SCL on TX1, SDA_IN on RX0
+#   1-WIRE: ONEWIRE on TX0 (it is both the data line and the clock)
 
 ALIASES = {
-    "sclk": "tx0",
-    "mosi": "tx1",
+    # SPI
+    "mosi": "tx0",
+    "sclk": "tx1",
     "miso": "rx0",
     "cs_n": "tx2",
-    "scl": "tx0",
-    "sda": "tx1",
+    # I2C
+    "sda": "tx0",
+    "scl": "tx1",
     "sda_in": "rx0",
+    # one-wire: a single bidirectional line
+    "onewire": "tx0",
+    "one_wire": "tx0",
+    # a UART's line is the data line
+    "uart_tx": "tx0",
+    "uart_rx": "rx0",
+    # Modbus RS-485
+    "rs485_tx": "tx0",
+    "rs485_rx": "rx0",
+    # CAN: the single wire
+    "can_h": "tx0",
+    "can_l": "tx1",
+    # THE FIFTEENTH PIN -- the release.
+    #
+    # The side-set's mask is 15 bits wide and the chip has 14 pins, so
+    # mask bit 14 is DROPPED by the RTL (src/pio.sv: PIN_MASK_W is
+    # min(MASK_W, PIN_W) = 14).  Naming pin 14 therefore sets a mask bit
+    # that drives nothing -- which is exactly how a program RELEASES an
+    # open-drain bus.
+    #
+    # This matters for I2C and one-wire, where a '1' means "let the
+    # pull-up bring the line high" and the program must be able to say
+    # "do not drive this pin".
+    "release": "14",
+    "none": "14",
 }
 
 # ── the opcodes ──────────────────────────────────────────────────────────
@@ -641,6 +690,25 @@ def do_delay(asm, rest):
     asm.emit(encode("nop", delay=asm.value(rest.strip())))
 
 
+def do_nop(asm, rest):
+    # nop
+    #
+    # ONE CYCLE OF NOTHING, and it has to be expressible.
+    #
+    # A program that needs to burn a cycle used to have no way to say
+    # so, because "nop" was not a mnemonic: the dispatcher fell
+    # through to "a bare label on its own line" and turned the word
+    # into a LABEL CALLED "nop".  The program assembled, every label
+    # resolved, nothing failed -- and the instruction simply was not
+    # there.  A paired program that needs its two halves to have the
+    # same instruction count needs a real one-cycle no-op, and the
+    # silent-label behaviour made it impossible to write.
+    #
+    # This is the all-zero instruction: the same word an engine that
+    # has been reset holds.
+    asm.emit(encode("nop"))
+
+
 # ── the line dispatcher ─────────────────────────────────────────────────
 
 SIMPLE = {
@@ -705,6 +773,8 @@ def assemble_line(asm, line, includes):
         do_side(asm, rest)
     elif mnemonic == "delay":
         do_delay(asm, rest)
+    elif mnemonic == "nop":
+        do_nop(asm, rest)
     elif mnemonic.startswith("."):
         pass    # an unknown directive is ignored
     else:

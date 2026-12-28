@@ -18,28 +18,52 @@
 ;   frame back and gets the byte that was loaded.
 ;
 ; HOW IT SENDS
-;   SET loads the OSR. OUT drives OSR bit 0 and shifts the OSR left.
-;   So the byte is loaded REVERSED (bit 0 first on the wire) with a
-;   SET? No -- SET loads the auxiliary word's bits [6:0] directly, so
-;   a byte has to be bit-reversed by the host, or sent by a program
-;   that uses POP and a shift loop.
+;   SET loads the OSR. OUT drives OSR bit 0 and shifts the OSR LEFT.
 ;
-;   The clean program that needs no bit-reversal:
+;   THAT MEANS OUT ALREADY PUTS THE BIT ON THE WIRE, AND OUT ALREADY
+;   MOVED ON TO THE NEXT BIT.  So the next OUT would drive the wrong
+;   bit -- and the question is only how to get the next bit down to
+;   bit 0 before the next OUT.
 ;
-;       SET x            OSR = x
-;       OUT              drive bit 0, shift left
-;       POP              shift right: undoes it, bit 1 comes to bit 0
-;       OUT              drive bit 1, shift left
-;       POP              ...
+;   POP shifts the OSR RIGHT, which brings the bit at position 1
+;   down to position 0.  So the sequence per bit is:
 ;
-;   That is OUT + POP per bit: OUT puts the current bit on the wire,
-;   POP brings the next bit down. 16 instructions for eight bits.
+;       OUT              drive bit 0 (the current bit), shift left
+;       POP              shift right: bit 1 is now at bit 0
+;       POP              shift right again: bit 2 is now at bit 0
+;       OUT              drive it, shift left
 ;
-;   The host loads the byte with SET (so it holds bits [6:0]) and
-;   the top bit is zero -- an 8N1 byte whose MSB is 0. For a full
-;   eight-bit byte the assembler's SET cannot load bit 7 (see
-;   tools/engine.py KNOWN_GAPS), so the host sets the OSR over the
-;   host bus for bit 7.
+;   ONE POP IS NOT ENOUGH, AND THAT WAS THE BUG.
+;
+;   This file used to say "OUT + POP per bit", on the theory that OUT
+;   shifts left and POP brings the next bit down.  But OUT shifts left
+;   AND PUTS THE BIT ON THE WIRE -- so the POP was undoing a shift
+;   that had already been used, and the net movement per bit was ZERO.
+;   The OSR went 0x82, 0x41, 0x82, 0x41 ... and the program transmitted
+;   ONE BIT, EIGHT TIMES: 0xFF for every byte whose bit 0 was 1, and
+;   0x00 for every byte whose bit 0 was 0.
+;
+;   Two POPs per bit is the correct sequence, and the byte comes out
+;   LSB FIRST, IN ORDER -- which is what a UART sends.  The host
+;   therefore loads the PLAIN byte into the OSR; no reversal is needed
+;   here, because the data bits are shifted out with POPs rather than
+;   driven by OUT.  (programs/spi_pair.asm IS reversed, because it
+;   drives its data with OUT -- the convention is per-program, and
+;   each program's test says which it is.)
+;
+;   The host loads the OSR over the host bus; the assembler's SET
+;   cannot load bit 7 (see tools/engine.py KNOWN_GAPS), so the host
+;   writes the OSR directly.
+;
+;   THIS WAS CAUGHT BY test/test_protocols.py, WHICH DID NOT EXIST
+;   UNTIL NOW.  tools/engine.py's own docstring named that file as
+;   the thing that decodes what the programs put on the wire; no such
+;   file had ever been committed, so the claim that this program
+;   transmits a byte was untested -- and it was false.  The cocotb
+;   property test could not catch it either, because that test only
+;   checks that two DIFFERENT programs give two different waveforms,
+;   and a program that always sends the same bit does give a
+;   different waveform when the delay fields differ.
 ;
 ;   The bit period is a NUMBER IN THE PROGRAM, as the brief asks:
 ;     .equ uart_bit_period, CLOCK_HZ / 9600   ; 9600 baud
@@ -60,27 +84,35 @@ uart_tx_byte:
         out TX0                  ; bit 0
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 1
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 2
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 3
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 4
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 5
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 6
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
         out TX0                  ; bit 7
         delay uart_bit_period
         pop
+        pop              ; and again: bit 2 down to bit 0
 
         side TX0, 1              ; stop bit: line high
         delay uart_bit_period

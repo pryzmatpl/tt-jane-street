@@ -170,6 +170,73 @@ class Engine:
                 on_cycle(c, self)
 
 
+class EngineBank:
+    """The engine BANK: several engines sharing one pin bus.
+
+    This is the model of src/pio.sv's bank, and it exists because of
+    the finding that a single engine cannot drive a protocol's data
+    line and clock line at the same time:
+
+      * OUT writes the level into side-set bit 0 ONLY, so OUT can put a
+        data bit on pin 0 and on no other pin;
+      * a SIDE-SET replaces the WHOLE side-set -- mask and value -- so
+        naming a second pin drops the first one's mask.
+
+    The RTL resolves that by ORing the engines' side-sets onto the
+    shared bus (src/pio.sv):
+
+        pin_out_int |= (side_val_rd[e] & side_mask_rd[e]);
+        pin_oe_int  |= side_mask_rd[e];
+
+    so engine 0 can drive the data line while engine 1 drives the
+    clock line, and the chip carries both.  That is what the four
+    engines are for.
+
+    This class reproduces that combination, so a PAIRED program -- two
+    halves in two engines -- can be tested the same way a single one
+    can.
+    """
+
+    def __init__(self, programs, pin_count=PIN_COUNT, pin_source=None):
+        """programs: a list of word-lists, one per engine."""
+        self.engines = [Engine(w, pin_count=pin_count, pin_source=pin_source)
+                        for w in programs]
+        self.pin_count = pin_count
+        self.external = pin_source or (lambda pin: 0)
+
+    def _bus(self):
+        """The shared pin bus: the engines' side-sets OR'd together."""
+        out = 0
+        oe = 0
+        for e in self.engines:
+            out |= (e.side_val & e.side_mask)
+            oe |= e.side_mask
+        return out, oe
+
+    def pin_level(self, pin):
+        """What a pin reads: its own driven level, else the outside."""
+        out, oe = self._bus()
+        if (oe >> pin) & 1:
+            return (out >> pin) & 1
+        if pin >= self.pin_count:
+            return 0
+        return self.external(pin) & 1
+
+    def step(self):
+        # Every engine sees the bus as it is at the START of the cycle,
+        # and they all step together -- which is what the RTL does.
+        levels = [self.pin_level(p) for p in range(self.pin_count)]
+        for e in self.engines:
+            e.external = lambda pin, _lv=levels: _lv[pin]
+            e.step()
+
+    def run(self, cycles, on_cycle=None):
+        for c in range(cycles):
+            self.step()
+            if on_cycle:
+                on_cycle(c, self)
+
+
 def assemble(words_source):
     """Assemble text (or a file) with the tape-out's own assembler."""
     import os
