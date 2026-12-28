@@ -30,6 +30,35 @@ done
 say "=== committing the measured documents in the chip repository ==="
 cd "$REPO" || exit 1
 
+# Guard: the table must hold the MEASURED count, not the not_run
+# placeholder. The orchestrator pulls the metrics and fills the table in
+# two steps, so the metrics file can exist a moment before the table is
+# filled -- committing in that window would commit a not_run table.
+table_has_measurement() {   # $1 = doc, $2 = metrics
+  python3 - "$1" "$2" <<'PY2'
+import json, re, sys
+doc = open(sys.argv[1]).read()
+try:
+    m = json.load(open(sys.argv[2]))
+except Exception:
+    sys.exit(1)
+blk = doc.split("<!-- MEASUREMENT-TABLE")[1] if "<!-- MEASUREMENT-TABLE" in doc else ""
+if "not_run" in blk:
+    sys.exit(1)
+want = m.get("timing__setup_vio__count__corner:nom_slow_1p08V_125C")
+if want is None:
+    sys.exit(1)
+if f"**{want}**" not in blk:
+    sys.exit(1)
+sys.exit(0)
+PY2
+}
+
+while ! table_has_measurement docs/flow-rerun-25ns.md "$M25"; do
+  say "25 ns table still not_run -- waiting for the filler"
+  sleep 60
+done
+
 git add docs/flow-rerun-25ns.md
 git commit -m "docs(timing): the 25 ns measurement -- the setup gate, measured, not projected
 
