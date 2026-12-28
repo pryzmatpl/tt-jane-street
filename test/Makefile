@@ -80,7 +80,7 @@ all: test
 ifeq ($(GATES),yes)
 test: test-cocotb-gates
 else
-test: test-jas test-rtl test-cocotb test-flow-config test-asm-rtl
+test: test-jas test-rtl test-cocotb test-flow-config test-asm-rtl test-protocols
 endif
 
 # ── the assembler tests ─────────────────────────────────────────────
@@ -105,6 +105,27 @@ test-rtl:
 	else \
 	    echo "SKIP  the RTL testbench (no $(IVERILOG) on this machine)"; \
 	fi
+
+# ── the protocol tests ──────────────────────────────────────────────
+#
+# These are the tests that ask whether a PROGRAM speaks its protocol.
+#
+# The assembler tests check that a program assembles to the words the
+# instruction format says it should.  The cocotb test checks that the
+# chip RUNS a program.  Neither of them checks that the program means
+# anything: a UART program that shifts the wrong way still assembles,
+# still runs, and still produces a waveform -- a waveform that no
+# receiver can decode.
+#
+# So these tests decode the wire with a receiver written from the
+# protocol specification, and check the bytes that come out.  They are
+# what caught the UART program that transmitted one bit eight times.
+#
+# They need no simulator, so they run everywhere.
+
+test-protocols:
+	@$(PYTHON) $(ROOT)/test/test_protocols.py
+	@$(PYTHON) $(ROOT)/test/test_protocol_examples.py
 
 # ── the assembler against the RTL ────────────────────────────────────
 #
