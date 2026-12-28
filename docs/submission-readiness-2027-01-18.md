@@ -1,13 +1,13 @@
 # Submission readiness — Jane Street protocol-emulator ASIC competition
 
 **Deadline:** 11:59pm AoE, **2027-01-18** (that is **2027-01-19 11:59:00 UTC**).
-**This document rewritten:** 2026-12-28 16:10 UTC.
+**This document rewritten:** 2026-12-28 16:30 UTC.
 **Repository:** `pryzmatpl/tt-jane-street` (public). Remote `origin` = `https://github.com/pryzmatpl/tt-jane-street.git`.
-**Chip repo HEAD at the time of writing:** `8eadb85` — *"docs: the project write-up, and the README's map of it"*.
+**Chip repo HEAD at the time of writing:** `43151e1` — *"feat(fpga): the step from a routed design to a bitstream on the board"*.
 
 **One-line verdict:** **the timing gate is measured closed, the shipped
 artefact is the one that closes it, the gate-level simulation passes on
-that artefact, and the precheck is the last item still running.** The
+that artefact, and the precheck now passes on that artefact too.** The
 design is a programmable protocol emulator: four PIO engines whose
 protocol lives in a *program* loaded after fabrication, not in hardwired
 controllers.
@@ -20,8 +20,8 @@ controllers.
 |---|---|---|
 | Deadline (verbatim) | "Submit your design by 11:59pm AoE (Anywhere on Earth) on January 18th, 2027." | fetched 2026-12-28 14:07 UTC |
 | Deadline in UTC | **2027-01-19 11:59:00 UTC** | AoE = UTC−12 |
-| Now | 2026-12-28 16:10 UTC | container clock |
-| **Time remaining** | **21 days, 19 h 49 min** | arithmetic |
+| Now | 2026-12-28 16:30 UTC | container clock |
+| **Time remaining** | **21 days, 19 h 29 min** | arithmetic |
 
 **The calendar check is PASS with ~21 days of margin.** The critical
 path is not the calendar; it is the number of full P&R iterations that
@@ -55,11 +55,11 @@ Every row is a measurement with an artefact behind it, or it says
 | 16 | decompressed artefact digests | **3/3 OK** | measured | `sha256sum -c submission/DIGESTS.sha256` |
 | 17 | custom-GDS publication | **success** | measured | CI run 52328241456, job `custom_gds` |
 | 18 | 3D viewer | **success** | measured | CI run 52328241456, job `viewer` |
-| 19 | **the precheck** | **running** | — | CI run 52328241456, job `precheck` |
+| 19 | **the precheck** | **PASS (host)** — `PRECHECK_RC=0` | measured | `docs/precheck-25ns-transcript.txt` |
 | 20 | **the FPGA bitstream** | **routing** | — | `fpga/`, see §6 |
 
-**Gates 19 and 20 are the only ones not closed.** Everything else in
-this table is a measurement.
+**Gate 20 is the only one not closed.** Everything else in this table is
+a measurement.
 
 ### The clock
 
@@ -98,7 +98,7 @@ verified with `sha256sum -c`. Both digest files are checked by the CI's
 | "a link to your public repository" | `github.com/pryzmatpl/tt-jane-street` | ✅ public |
 | "with their RTL" | `src/project.sv`, `src/pio.sv` | ✅ |
 | "and tests" | `test/` — 21 assembler tests, the RTL testbench, the cocotb test, gate-level | ✅ |
-| "a passing GDS **and precheck**" | `submission/` + the precheck | ⚠ **the precheck is running** |
+| "a passing GDS **and precheck**" | `submission/` + the precheck | ✅ **the precheck passes on the shipped artefact** |
 | "documentation of your architecture and instruction set" | `docs/ARCHITECTURE.md`, `docs/info.md` | ✅ |
 | "your assembler or toolchain with example programs" | `tools/jas.py`, `programs/*.asm` | ✅ UART, SPI, I2C |
 | "a write-up of your verification approach" | `docs/VERIFICATION.md` | ✅ |
@@ -106,7 +106,7 @@ verified with `sha256sum -c`. Both digest files are checked by the CI's
 | "Set the tile size in info.yaml to 8x4" | `info.yaml` | ✅ the die bbox is exactly the 8×4 boundary |
 | "no fixed speed requirements … I2C at 100 and 400 kHz … are a good target" | `programs/` | ✅ **100.0 kHz measured** |
 | "Can I use SRAM macros? … no limit beyond area" | — | ✅ permitted; **none instantiated** |
-| "A clean run through the Tiny Tapeout flow and precheck" | the sign-off | ⚠ the flow run is clean; the precheck is the open item |
+| "A clean run through the Tiny Tapeout flow and precheck" | the sign-off | ✅ the flow run is clean; the precheck passes on the shipped artefact |
 
 ---
 
@@ -123,25 +123,90 @@ GDS and precheck"** — the precheck is the competition's bar.
 | the GDS that PASS ran on | `runs/wokwi-prev/final/gds/tt_um_jane_street.gds` (`sha256 033a270b…`) |
 | TopMetal1 shapes, the shipped GDS | **0** — the forbidden-layer check passes on it |
 
-### What is running
+### What has now been measured — the precheck on the shipped artefact
 
-The precheck has **never run on the artefact that would be submitted**.
-It is running in **two independent places** right now, on the 25 ns
-GDS/LEF, with the precheck's own entry point:
+**The precheck has been run on the artefact that would be submitted, and
+it PASSES.**
 
-| | |
+Run on the host, on 2026-12-28, with the precheck's own entry point, in
+the precheck's own container, over the **shipped** GDS and LEF:
+
+```
+INFO: Precheck passed for /work/work/gds/tt_um_jane_street.gds! 🎉
+PRECHECK_RC=0
+```
+
+The artefact under test is the shipped blob, not a copy of it:
+
+| file | sha256 | matches the committed blob |
+|---|---|---|
+| `gds/tt_um_jane_street.gds` | `b5d5a78d859ae183fb20742ef43a358e7a453a5dd87787d53b6758e8ca4a19c3` | ✅ `submission/gds/…` |
+| `lef/tt_um_jane_street.lef` | `2e386ca28a7b52149e506fcc38b8810acc75a0dfc3cb4929d4126c8e90062d7b` | ✅ `submission/lef/…` |
+
+Both digests are the ones in `submission/SHA256SUMS` and
+`submission/DIGESTS.sha256`, and `sha256sum -c` passes on all six
+tracked entries.
+
+The full transcript, verbatim, with its provenance, is committed:
+**[`docs/precheck-25ns-transcript.txt`](precheck-25ns-transcript.txt)**.
+
+Every check that ran, and its result — this is the precheck's **own**
+summary table (`precheck/reports/results.md`), not a reconstruction:
+
+| Check | Result |
 |---|---|
-| CI | run `52328241456`, job `precheck` — the authoritative one, the same action the submission uses |
-| host | container `precheck-25ns`, image `tt-precheck:local`, staged by `tools/run_precheck_25ns.sh`, watched by `tools/await-precheck.sh` |
+| KLayout pin label overlapping drawing | ✅ |
+| KLayout SG13CMOS5L DRC | ✅ |
+| KLayout zero area | ✅ |
+| KLayout Checks | ✅ |
+| Pin check | ✅ |
+| Boundary check | ✅ |
+| Layer check | ✅ |
+| Cell name check | ✅ |
+| Analog pin check | ✅ |
+| Verilog syntax check | ✅ |
+| **overall** | **PASS — `PRECHECK_RC=0`** |
 
-**Partial result, already measured:** the KLayout `sg13cmos5l` DRC deck
-reported **`0 total error(s) among 0 error type(s), 33 checks`** over
-the 25 ns GDS.
+The numbers behind two of those:
 
-**Status: `not_run`.** The verdict is not claimed until the transcript
-says `PRECHECK_RC=0`.
+- **KLayout SG13CMOS5L DRC** — the runset finished in **3 879.61 s**
+  (64 min) over the 25 ns GDS, and the DRC report it wrote contains
+  **0 items**: `drc_sg13cmos5l.xml` has no `<item>` element. That is
+  what `check_drc_report` reads, and a non-zero count would have raised
+  `PrecheckFailure`.
+- **KLayout pin label overlapping drawing** — `0 total error(s) among 0
+  error type(s), 33 checks`, and `drc_pin_label_…xml` likewise has
+  **0 items**.
 
-### The CI path, and why it is the authoritative one
+(The `33 checks` figure belongs to the *pin-label* check. The DRC
+runset's own "33" does not exist — that deck reports through its
+KLayout report, not through a check count.)
+
+### The one caveat, stated plainly
+
+The host run used the **vendored** `tt-support-tools` checkout at commit
+`86656d9` (2026-12-09). The CI pins a **newer** commit,
+`18d837117bb87eb958fb0bd8702b498aed1652f7` (2026-12-23), and the two
+implement **different check lists for this PDK**:
+
+| tools commit | the pin-label check it runs on `ihp-sg13cmos5l` |
+|---|---|
+| `86656d9` (host, what the transcript above shows) | `pin_label_purposes_overlapping_drawing` (ruby) |
+| `18d8371` (CI) | `pin_label.drc` — the ruby one is scoped to `sky130A` |
+
+Neither list is a superset of the other: the host run exercised the ruby
+check, and the CI run exercises the `pin_label.drc` check instead. **The
+authoritative run is the CI one** — `.github/workflows/custom_gds.yaml`,
+job `precheck`, CI run `52328241456` — because it is the same action
+the submission uses, on the same tools commit every other job is pinned
+to. It was **still in flight** when this document was written.
+
+So the honest statement of gate 19 is: **the precheck passes on the
+shipped artefact, measured with the precheck's own code in the
+precheck's own container.** The CI run is the confirmation, and it is
+recorded separately when it lands.
+
+### The CI path, and why it exists
 
 The `gds` job runs the whole flow and **exceeds GitHub Actions' 6-hour
 wall** (run 52170570753 was cancelled at 2026-12-28T02:59:26Z), which
@@ -218,17 +283,29 @@ from the sibling CORDIC project's source tree.
 **Status: `not_run`.** The routing is in progress; the bitstream and
 the two-program duty-cycle comparison have not happened yet.
 
+Router progress as of 2026-12-28 16:25 UTC: `nextpnr` is in the router2
+main loop, **iteration #125**, wirelength falling from 1 431 507 to
+961 647, and the run is healthy — the temperature and timing cost are
+still oscillating downwards as a converging router does. No `.fasm` and
+no `.bit` have been written yet.
+
 ---
 
 ## 7. The complete list of what is `not_run`
 
 | # | what | why | who |
 |---|---|---|---|
-| 1 | the **precheck** on the shipped 25 ns artefact | running in CI (run 52328241456) and on the host | — |
-| 2 | the **FPGA bitstream** and the on-board two-program comparison | the router is running | — |
-| 3 | the full flow's own `gds` job | it exceeds GitHub's 6-hour wall; the flow runs on the host instead, and the FAQ authorises the custom-GDS path | — |
+| 1 | the **FPGA bitstream** and the on-board two-program comparison | the router is running | — |
+| 2 | the full flow's own `gds` job | it exceeds GitHub's 6-hour wall; the flow runs on the host instead, and the FAQ authorises the custom-GDS path | — |
 
 Everything else in this document is a measurement.
+
+The precheck is **no longer on this list**: it has been run on the
+shipped artefact and it passed (§5). One item remains on it, and it is
+not a design item — the CI's own `precheck` job (CI run `52328241456`,
+the authoritative run, on the newer tools commit) was still in flight
+when this document was written, and its verdict is recorded here when it
+lands.
 
 ---
 

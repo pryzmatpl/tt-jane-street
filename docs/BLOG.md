@@ -227,6 +227,134 @@ result, and it is the opposite of what the section used to say.
 
 ---
 
+## The precheck, and what it took to get one
+
+The competition's bar is *"a link to your public repository with their
+RTL, tests and a passing GDS and precheck"*. For most of this project's
+life, that phrase was the one thing it could not satisfy — not because
+the chip was wrong, but because **the precheck had never been run on
+this repository at all.**
+
+The reason was a structural accident of CI. The `gds` job runs the whole
+Tiny Tapeout flow, and it takes 5.11 hours; GitHub-hosted runners have
+a hard 6-hour cap. So the job was terminated at the wall, and because
+`precheck`, `gl_test` and `viewer` all declared `needs: gds`, all three
+were **skipped**:
+
+```
+150237514474  gds        failure
+150359369832  precheck   skipped
+150359370070  gl_test    skipped
+150359370609  viewer     skipped
+```
+
+A skipped job is indistinguishable from a failing one from the outside.
+It looks exactly like a chip that cannot pass.
+
+### The four blockers behind the skip
+
+The precheck was then run by hand, and it failed — four separate ways,
+three of which nobody had found yet:
+
+1. **The LEF the flow writes could not be parsed.** The precheck's regex
+   is `RECT (\S+) (\S+) (\S+) (\S+) ;` — one space. Magic writes
+   `RECT  ` — two. Every one of the released LEF's 146 RECT lines failed
+   to parse, and the parser raised `AttributeError: 'NoneType' object
+   has no attribute 'groups'`. That is not a failed check; it is a
+   **crash**, and the precheck produced no verdict at all.
+2. **TopMetal1 geometry in the top cell** — 737 shapes on a layer the
+   shuttle forbids. The cause was the PDK's own power-grid
+   configuration, and the fix was `FP_PDN_MULTILAYER = 0`.
+3. **The power pins were too narrow** (1.0 µm against a required 2.1 µm)
+   and **too far from the die edge** (13.01 µm against a 10 µm limit).
+   The edge case is the one worth remembering: the fix was to restore
+   margin 1, because the margin cannot be copied between PDKs — the
+   sibling chip's margin 3 is inside the limit on sky130A's 2.66 µm site
+   height and **outside** it on this PDK's 3.78 µm.
+4. **The LEF had no `ORIGIN` line** — a consequence of the same
+   Magic-written LEF.
+
+The geometry itself was never the problem: the full `ihp-sg13cmos5l` DRC
+deck, all 29 tables, FEOL and BEOL both enabled, reported **zero
+violations** over the 64 MB GDS.
+
+### The second thing that had to be fixed: the CI, not the chip
+
+Even with the design fixed, the CI still could not run the precheck,
+because it was gated behind a job that was killed at the wall. The FAQ
+names the way out — *"If your design is big enough to hit GitHub
+Actions' 6-hour limit, you can run the flow locally and submit using
+Tiny Tapeout's custom GDS action instead."*
+
+So the flow runs on the host, the GDS is committed, and a new
+`custom_gds` workflow publishes it and runs the three checks that the
+cancelled job had skipped. The dependency edge became `needs:
+custom_gds` — a job that finishes in **17 minutes** instead of one that
+is killed at the wall.
+
+That change also exposed two defects *in the CI path itself*, both found
+by the CI and both fixed:
+
+- **The digest check read from the wrong directory.** `custom_gds.yaml`
+  ran `cd submission && sha256sum -c SHA256SUMS`, but the paths in that
+  file are repo-root-relative — so every entry resolved as
+  `submission/submission/…` and failed to open. The job exited 1, which
+  skipped the three dependent jobs again. **The artefacts were never
+  wrong; the check was looking in the wrong place.**
+- **The gate-level simulation never compiled with the power pins.** The
+  shipped netlist instantiates cells whose models need
+  `-DUSE_POWER_PINS`; without it, the compile failed and the
+  gate-level run never happened.
+
+### The result, on the artefact that would actually be submitted
+
+A precheck PASS on *some* artefact is not the competition's bar. The bar
+is a precheck PASS on **the artefact that ships**. The shipped GDS is
+the 25 ns one — the build whose signoff STA measured 0 setup violations
+— so the precheck was run on it, byte-for-byte:
+
+```
+b5d5a78d859ae183fb20742ef43a358e7a453a5dd87787d53b6758e8ca4a19c3  gds/tt_um_jane_street.gds
+2e386ca28a7b52149e506fcc38b8810acc75a0dfc3cb4929d4126c8e90062d7b  lef/tt_um_jane_street.lef
+```
+
+Those are the committed blobs, and the precheck's own summary table says:
+
+| Check | Result |
+|---|---|
+| KLayout pin label overlapping drawing | ✅ |
+| KLayout SG13CMOS5L DRC | ✅ |
+| KLayout zero area | ✅ |
+| KLayout Checks | ✅ |
+| Pin check | ✅ |
+| Boundary check | ✅ |
+| Layer check | ✅ |
+| Cell name check | ✅ |
+| Analog pin check | ✅ |
+| Verilog syntax check | ✅ |
+| **overall** | **PASS — `PRECHECK_RC=0`** |
+
+The DRC runset took **64 minutes** on its own — it derives connectivity
+over the whole 59 MB GDS — and reported zero items.
+
+The full transcript is committed, verbatim, with its provenance:
+[`docs/precheck-25ns-transcript.txt`](precheck-25ns-transcript.txt).
+It names the one thing it does not cover: the host ran the precheck with
+the *vendored* tools commit (`86656d9`), while the CI pins a newer one
+(`18d8371`) whose check list differs for this PDK. Neither list is a
+superset of the other, so the authoritative verdict is the CI's, and
+that run is recorded separately when it lands.
+
+### The lesson
+
+Two of the four blockers were **not** in the design. One was in the CI's
+working directory, and one was in the CI's dependency graph. A chip can
+be perfectly manufacturable and still have no precheck — and the only
+way to tell the difference is to run the thing and read what it says,
+not what you expect it to say.
+
+---
+
 ## The FPGA proof
 
 The FPGA front is the part of the project that turns the central claim
@@ -300,6 +428,13 @@ that does not:
   Xilinx fabric; the Jane Street die is 130 nm IHP standard cells. The
   board proves the *logic* is right on real silicon. It proves nothing
   about the taped-out die's timing, power, area or foundry DRC.
+- **The host-side precheck ran a different check list than the CI's.**
+  The transcript in `docs/precheck-25ns-transcript.txt` is a real
+  `PRECHECK_RC=0` on the shipped bytes, but it was produced with the
+  vendored tools commit `86656d9`, while the CI pins the newer
+  `18d8371`. For this PDK the two run *different* pin-label checks, and
+  neither list is a superset of the other. The authoritative verdict is
+  the CI's.
 
 ---
 

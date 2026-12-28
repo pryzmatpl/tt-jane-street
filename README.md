@@ -52,8 +52,8 @@ one whose artefacts are shipped in `submission/` — on 2026-12-28:
 | Antenna violating nets | **0** | 0 ✅ |
 | Disconnected pins (critical) | **0** | 0 ✅ |
 | Die bbox | `1724.16 × 710.64 µm` | exactly the 8×4 boundary ✅ |
-| KLayout SG13CMOS5L DRC (precheck) | **0 errors, 33 checks** | 0 ✅ |
-| **Tiny Tapeout precheck** | **running on the shipped artefact** | — |
+| KLayout SG13CMOS5L DRC (precheck) | **0 errors** | 0 ✅ |
+| **Tiny Tapeout precheck** | **PASS on the shipped artefact** — `PRECHECK_RC=0` | ✅ |
 
 The clock is **25 ns (40 MHz)**. The Jane Street FAQ sets no target
 frequency — *"There's no target. Pick one that closes timing after
@@ -117,6 +117,29 @@ entry point, in the precheck's own container:
 INFO: Precheck passed for /work/work/gds/tt_um_jane_street.gds! 🎉
 PRECHECK_RC=0
 ```
+
+**And on the artefact that would actually be submitted.** The run above
+was on the 2026-12-26 build. The GDS that ships is the 25 ns one, so the
+precheck was re-run on *that* — byte-for-byte the committed blobs
+(`sha256 b5d5a78d…` for the GDS, `2e386ca2…` for the LEF) — and it
+passed again. The precheck's own summary table:
+
+| Check | Result |
+|---|---|
+| KLayout pin label overlapping drawing | ✅ |
+| KLayout SG13CMOS5L DRC | ✅ |
+| KLayout zero area | ✅ |
+| KLayout Checks | ✅ |
+| Pin check | ✅ |
+| Boundary check | ✅ |
+| Layer check | ✅ |
+| Cell name check | ✅ |
+| Analog pin check | ✅ |
+| Verilog syntax check | ✅ |
+| **overall** | **PASS — `PRECHECK_RC=0`** |
+
+The full transcript, verbatim and with its provenance, is in
+[docs/precheck-25ns-transcript.txt](docs/precheck-25ns-transcript.txt).
 
 | check | released (`v1.0`) | **current** |
 |---|---|---|
