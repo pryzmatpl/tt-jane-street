@@ -1,16 +1,19 @@
 # Submission readiness — Jane Street protocol-emulator ASIC competition
 
 **Deadline:** 11:59pm AoE, **2027-01-18** (that is **2027-01-19 11:59:00 UTC**).
-**This document rewritten:** 2026-12-28 16:30 UTC.
+**This document rewritten:** 2026-12-28 17:35 UTC.
 **Repository:** `pryzmatpl/tt-jane-street` (public). Remote `origin` = `https://github.com/pryzmatpl/tt-jane-street.git`.
-**Chip repo HEAD at the time of writing:** `43151e1` — *"feat(fpga): the step from a routed design to a bitstream on the board"*.
+**Chip repo HEAD at the time of writing:** `82f8e34` — *"fix(fpga): finish-fpga.sh looked for the .fasm in the workspace the front left behind"*.
 
 **One-line verdict:** **the timing gate is measured closed, the shipped
 artefact is the one that closes it, the gate-level simulation passes on
-that artefact, and the precheck now passes on that artefact too.** The
-design is a programmable protocol emulator: four PIO engines whose
-protocol lives in a *program* loaded after fabrication, not in hardwired
-controllers.
+that artefact, and the precheck now passes on that artefact too — twice,
+and the authoritative CI run is green.** The design is a programmable
+protocol emulator: four PIO engines whose protocol lives in a *program*
+loaded after fabrication, not in hardwired controllers.
+
+**One gate is still open: the FPGA bitstream.** The router is working on
+it (§6). Everything else in this document is a measurement.
 
 ---
 
@@ -55,7 +58,7 @@ Every row is a measurement with an artefact behind it, or it says
 | 16 | decompressed artefact digests | **3/3 OK** | measured | `sha256sum -c submission/DIGESTS.sha256` |
 | 17 | custom-GDS publication | **success** | measured | CI run 52328241456, job `custom_gds` |
 | 18 | 3D viewer | **success** | measured | CI run 52328241456, job `viewer` |
-| 19 | **the precheck** | **PASS (host)** — `PRECHECK_RC=0` | measured | `docs/precheck-25ns-transcript.txt` |
+| 19 | **the precheck** | **PASS, twice** — `PRECHECK_RC=0` on the host; CI job `precheck` **success** | measured | `docs/precheck-25ns-transcript.txt`; CI run 52328241456 |
 | 20 | **the FPGA bitstream** | **routing** | — | `fpga/`, see §6 |
 
 **Gate 20 is the only one not closed.** Everything else in this table is
@@ -199,12 +202,24 @@ check, and the CI run exercises the `pin_label.drc` check instead. **The
 authoritative run is the CI one** — `.github/workflows/custom_gds.yaml`,
 job `precheck`, CI run `52328241456` — because it is the same action
 the submission uses, on the same tools commit every other job is pinned
-to. It was **still in flight** when this document was written.
+to.
 
-So the honest statement of gate 19 is: **the precheck passes on the
-shipped artefact, measured with the precheck's own code in the
-precheck's own container.** The CI run is the confirmation, and it is
-recorded separately when it lands.
+**It has now landed: the CI's `precheck` job is `success`** (started
+2026-12-28T15:57:09Z, completed 2026-12-28T16:49:24Z, 52 minutes).
+
+So the authoritative run **passes**, and it passes on the shipped
+artefact. CI run `52328241456` is now **four for four**:
+
+| job | result | window |
+|---|---|---|
+| `custom_gds` | **success** | 15:40:15 → 15:57:01 |
+| `gl_test` | **success** — 5/5 cocotb PASS | 15:57:10 → 15:58:29 |
+| `viewer` | **success** | 15:57:09 → 15:57:57 |
+| `precheck` | **success** | 15:57:09 → 16:49:24 |
+
+The host run is the second, independent execution of the same checks
+with the precheck's own code in the precheck's own container. **Both
+pass.**
 
 ### The CI path, and why it exists
 
@@ -301,11 +316,10 @@ no `.bit` have been written yet.
 Everything else in this document is a measurement.
 
 The precheck is **no longer on this list**: it has been run on the
-shipped artefact and it passed (§5). One item remains on it, and it is
-not a design item — the CI's own `precheck` job (CI run `52328241456`,
-the authoritative run, on the newer tools commit) was still in flight
-when this document was written, and its verdict is recorded here when it
-lands.
+shipped artefact and it passed (§5) — twice, independently, and the
+authoritative CI run is green (§5).
+
+**One gate remains: the FPGA bitstream.**
 
 ---
 
