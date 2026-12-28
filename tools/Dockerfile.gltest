@@ -1,0 +1,59 @@
+# The gate-level simulation image.
+#
+# WHY A PLAIN UBUNTU IMAGE AND NOT THE FLOW IMAGE
+#
+# The gate-level cocotb test needs iverilog, cocotb, make, sed and a C
+# compiler. The flow image (ghcr.io/librelane/librelane:3.1.0rc1) has
+# iverilog 13.0 and verilator, but it is a nix image: it has NO make, NO
+# sed on PATH and NO apt, and its Python's site-packages is read-only,
+# so pip cannot install cocotb into it. The openlane2 image has the same
+# shape -- iverilog 12.0 but no make.
+#
+# A plain ubuntu image has all of it, from apt and pip, with none of the
+# nix path puzzles. The simulator is a DIFFERENT iverilog than the
+# flow's (12.0 rather than 13.0), and that is fine: the gate-level
+# test is a FUNCTIONAL test of the netlist against the testbench, not a
+# signoff. The signoff is the flow's own STA, and the DRC, and the
+# precheck -- all of which use the flow's own tools.
+#
+# WHY cocotb's VPI module has to be built
+#
+# cocotb drives the simulator through a VPI module, which it compiles
+# at install time against the iverilog it finds. So iverilog's headers
+# have to be installed too -- that is why iverilog is installed from
+# apt with its dev files, not from a tarball.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        iverilog \
+        python3 \
+        python3-pip \
+        python3-venv \
+        make \
+        sed \
+        grep \
+        gawk \
+        diffutils \
+        gcc \
+        libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# cocotb in its own venv, so it cannot collide with the system python.
+RUN python3 -m venv /opt/gltest-venv \
+    && /opt/gltest-venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/gltest-venv/bin/pip install --no-cache-dir \
+        "cocotb==1.9.2" \
+        "pytest" \
+    && /opt/gltest-venv/bin/python -c "import cocotb; print('cocotb', cocotb.__version__)"
+
+ENV PATH=/opt/gltest-venv/bin:$PATH
+
+# The VPI module cocotb needs is built at install time; this makes sure
+# it exists and that the simulator is the one it was built against.
+RUN ls /opt/gltest-venv/lib/python3*/site-packages/cocotb/libs/ \
+    && iverilog -V 2>&1 | head -1 \
+    && make --version | head -1 \
+    && sed --version | head -1
