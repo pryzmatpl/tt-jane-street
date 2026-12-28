@@ -6,13 +6,32 @@
 # exit fails a cron run even when the reconciler did its job); exit 1 only
 # when ssh to the host failed.
 #
-#   front 1 (ASIC) : runs/wokwi on prizm -- the 10000 um wire-cap probe flow
-#                    gate = final/metrics.json:
-#                      timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0
-#                      timing__hold_vio__count == 0
-#   front 2 (FPGA) : fpga-jane-street/build/route1 -- nextpnr-xilinx routing
-#                    gate = build/jane.fasm, then frames + bitstream
-
+#   front 1 (ASIC) : the SHIPPED artefact, submission/metrics.json
+#                    gate = timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0
+#                            timing__hold_vio__count == 0
+#   front 2 (FPGA) : the repository's own fpga/build/route2 -- nextpnr-xilinx
+#                    gate = build/route2/jane.fasm, then frames + bitstream
+#
+# WHAT CHANGED, AND WHY IT MATTERED
+#
+# Both paths used to be stale, and the numbers this printed were the
+# wrong ones:
+#
+#   * The ASIC front watched runs/wokwi/final/metrics.json.  That is the
+#     17 ns BASELINE run -- the one with 151 setup violations -- not the
+#     25 ns run that closes timing and is what submission/ actually
+#     ships.  So the monitor reported setup_vio_slow = 151 forever, and
+#     a reader reasonably concluded the chip had not closed.  It had:
+#     the shipped metrics.json has 0 setup and 0 hold violations, +0.6722 ns
+#     of slack and 41.1052 MHz.
+#
+#   * The FPGA front watched fpga-jane-street/build/jane.fasm, in a
+#     sibling workspace OUTSIDE the repository, and never the route2
+#     directory that is actually being routed.  It also counted
+#     nextpnr processes with pgrep -fc, which counts the pgrep itself.
+#
+# So the monitor now reads the artefact that is shipped and the build
+# directory that is live.
 set -uo pipefail
 
 SSH="ssh -F /dev/null -i /home/node/.ssh/jaisiu_host_ed25519 \
@@ -20,14 +39,25 @@ SSH="ssh -F /dev/null -i /home/node/.ssh/jaisiu_host_ed25519 \
   -o UserKnownHostsFile=/home/node/.ssh/known_hosts -o BatchMode=yes \
   piotro@172.17.0.1"
 
-STATE="/home/node/.jaisiu/workspace/tt-jane-street/tools/reconcile-state.jsonl"
+# The state file lives in the REPOSITORY, and it is written by whichever
+# machine runs the tick.  The host's tree is a SEPARATE checkout with
+# its own path, so the path is derived from the script's own location
+# rather than hard-coded to one machine's prefix.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+STATE="$HERE/reconcile-state.jsonl"
 mkdir -p "$(dirname "$STATE")" 2>/dev/null || true
 
 OUT=$($SSH 'python3 -' <<'PYEOF' 2>/dev/null
-import json, os, subprocess, glob
+import json, os, subprocess
 
-R = "/home/piotro/.jaisiu/workspace/tt-jane-street/runs/wokwi"
-F = "/home/piotro/.jaisiu/workspace/fpga-jane-street/build"
+# The REPOSITORY's own tree.  The FPGA front moved into the repository,
+# so this is now the same tree the bitstream is built from.
+REPO = "/home/piotro/.jaisiu/workspace/tt-jane-street"
+# The SHIPPED artefact: the 25 ns run, committed under submission/.
+SUB = os.path.join(REPO, "submission")
+# The live FPGA build.
+BUILD = os.path.join(REPO, "fpga", "build")
+ROUTE = os.path.join(BUILD, "route2")
 
 def sh(cmd):
     try:
@@ -35,37 +65,31 @@ def sh(cmd):
     except Exception:
         return ""
 
-steps = sorted(d for d in os.listdir(R) if d[:1].isdigit()) if os.path.isdir(R) else []
 d = {
-    "step": steps[-1] if steps else "none",
-    "nsteps": len(steps),
-    "flow_alive": int(sh("pgrep -fc run_flow_on_host") or 0),
-    "final": os.path.isfile(os.path.join(R, "final", "metrics.json")),
-    "pnr_alive": int(sh("pgrep -fc nextpnr-xilinx") or 0),
-    "fasm": os.path.isfile(os.path.join(F, "jane.fasm")),
-    "bit": os.path.isfile(os.path.join(F, "jane.bit")),
+    # Which artefact this tick describes.  The clock period is part of
+    # the name, because the 17 ns and the 25 ns runs are different
+    # designs and confusing them is what made this monitor lie.
+    "artefact": "submission (25 ns)",
+    "final": os.path.isfile(os.path.join(SUB, "metrics.json")),
+    # The live P&R, in the repository's own tree.
+    "pnr_alive": int(sh("pgrep -f 'oxc7/libexec/nextpnr' | wc -l") or 0),
+    "fasm": os.path.isfile(os.path.join(ROUTE, "jane.fasm")),
+    "bit": os.path.isfile(os.path.join(BUILD, "jane.bit")),
+    "router_iter": sh("tail -1 %s/nextpnr.log 2>/dev/null" % ROUTE)[-120:],
 }
 if d["final"]:
     try:
-        m = json.load(open(os.path.join(R, "final", "metrics.json")))
+        m = json.load(open(os.path.join(SUB, "metrics.json")))
         for k, short in (
             ("timing__setup_vio__count__corner:nom_slow_1p08V_125C", "setup_vio_slow"),
             ("timing__hold_vio__count", "hold_vio"),
             ("timing__setup__wns__corner:nom_slow_1p08V_125C", "setup_wns_slow"),
             ("timing__hold__wns__corner:nom_fast_1p32V_m40C", "hold_wns_fast"),
+            ("timing__clock__fmax__corner:nom_slow_1p08V_125C", "fmax_slow"),
         ):
             d[short] = m.get(k, "MISSING")
     except Exception as e:
         d["metrics_error"] = str(e)
-else:
-    # a step that has finished with a gate: did the flow raise an error?
-    try:
-        log = os.path.join(R, "flow.log")
-        if os.path.isfile(log):
-            tail = sh("tail -c 300 %s" % log).replace("\n", " ")[-200:]
-            d["log_tail"] = tail
-    except Exception:
-        pass
 print(json.dumps(d))
 PYEOF
 )
