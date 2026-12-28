@@ -168,6 +168,43 @@ if _rebuilt:
         d["rebuild_drc"] = _rm.get("route__drc_errors", "MISSING")
     except Exception as e:
         d["rebuild_metrics_error"] = str(e)
+
+# ── THE GITHUB CI ────────────────────────────────────────────────
+#
+# The reconciler watched the ASIC flow and the FPGA build, and nothing
+# watched the CI -- so the test job went red at 22:27 on a push and
+# nobody saw it until the operator pasted the run URL.
+#
+# The host has a GitHub credential in its git credential store, which is
+# what tools/check_ci_authed.sh uses.  The unauthenticated API is rate
+# limited (60/hour) and this session burns them, so use the credential.
+#
+# Only the LATEST run of the `test` workflow is reported.  The `gds`
+# workflow is cancelled at the 6 h wall by design (the competition
+# allows a local flow via custom_gds), so a cancelled gds job is NOT a
+# failure and is not reported as one.
+try:
+    import urllib.request
+    _tok = sh("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill 2>/dev/null | grep '^password=' | cut -d= -f2").strip()
+    if _tok:
+        _req = urllib.request.Request(
+            "https://api.github.com/repos/pryzmatpl/tt-jane-street/actions/workflows/test.yaml/runs?per_page=1",
+            headers={"Authorization": "token " + _tok, "Accept": "application/vnd.github+json"})
+        _d = json.load(urllib.request.urlopen(_req, timeout=20))
+        _runs = _d.get("workflow_runs") or []
+        if _runs:
+            _r = _runs[0]
+            d["ci_test_status"] = _r.get("status")
+            d["ci_test_conclusion"] = _r.get("conclusion")
+            d["ci_test_head"] = (_r.get("head_sha") or "")[:7]
+            d["ci_test_run"] = _r.get("id")
+        else:
+            d["ci_test_status"] = "no runs"
+    else:
+        d["ci_test_status"] = "no credential"
+except Exception as e:
+    d["ci_test_error"] = str(e)[:200]
+
 print(json.dumps(d))
 PYEOF
 )
