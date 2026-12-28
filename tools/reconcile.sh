@@ -111,6 +111,63 @@ if d["final"]:
             d[short] = m.get(k, "MISSING")
     except Exception as e:
         d["metrics_error"] = str(e)
+
+# ── THE REBUILD, AND WHETHER THE SHIPPED ARTEFACT IS STILL PRE-FIX ──
+#
+# On 2026-12-28 a host-bus bug was found by running the protocols on the
+# RTL: HR_ENGINE fell through to the PC's offset, and the engine index
+# was latched before the ENGINE write was decoded, so a write to ENGINE
+# committed against the previous engine.  "Load engine 1's program" put
+# it into engine 0.  Fixed in src/pio.sv at 21:43.
+#
+# The GDS in submission/ was built at 15:06 -- BEFORE the fix.  So a
+# tick that reads only submission/metrics.json would say "setup 0,
+# hold 0, gates GREEN" and mean it, about a DIFFERENT DESIGN than the
+# one in the repository.
+#
+# That is the same class of lie this monitor was already fixed for
+# once (it used to watch the 17 ns baseline).  The numbers are not the
+# gate.  The numbers AND the provenance are the gate.  So the probe
+# now reports both, and 'submission_stale' is true while the shipped
+# metrics predate the RTL.
+_rtl = os.path.join(REPO, "src", "pio.sv")
+_rtl_m = os.path.getmtime(_rtl) if os.path.isfile(_rtl) else 0
+_subm = os.path.join(SUB, "metrics.json")
+_sub_m = os.path.getmtime(_subm) if os.path.isfile(_subm) else 0
+try:
+    _fix = "HR_ENGINE:   wr_offset" in open(_rtl).read()
+except Exception:
+    _fix = False
+
+# The rebuild: the isolated 25 ns copy, with the fixed RTL, re-running
+# the same flow.  It is the only thing that can make submission/ honest.
+REBUILD = "/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi"
+_steps = []
+try:
+    _steps = sorted(n for n in os.listdir(REBUILD) if n[0].isdigit())
+except Exception:
+    pass
+_rebuilt = os.path.isfile(os.path.join(REBUILD, "final", "metrics.json"))
+
+d["rtl_fix_present"] = _fix
+d["submission_mtime"] = (_sub_m and __import__("datetime").datetime.utcfromtimestamp(_sub_m).strftime("%Y-%m-%dT%H:%M:%SZ")) or None
+d["rtl_mtime"] = (_rtl_m and __import__("datetime").datetime.utcfromtimestamp(_rtl_m).strftime("%Y-%m-%dT%H:%M:%SZ")) or None
+# TRUE means: the shipped metrics describe a netlist built BEFORE the
+# fix.  While it is true the timing gates say nothing about the chip in
+# the repository, and no submission claim may be made.
+d["submission_stale"] = bool(_fix and _sub_m and _rtl_m and _sub_m < _rtl_m)
+d["rebuild_step"] = _steps[-1] if _steps else None
+d["rebuild_steps"] = len(_steps)
+d["rebuild_final"] = _rebuilt
+d["rebuild_alive"] = len(sh("ps -eo cmd | grep run_ci_like_runner | grep -v grep").splitlines())
+if _rebuilt:
+    try:
+        _rm = json.load(open(os.path.join(REBUILD, "final", "metrics.json")))
+        d["rebuild_setup_vio_slow"] = _rm.get("timing__setup_vio__count__corner:nom_slow_1p08V_125C", "MISSING")
+        d["rebuild_hold_vio"] = _rm.get("timing__hold_vio__count", "MISSING")
+        d["rebuild_drc"] = _rm.get("route__drc_errors", "MISSING")
+    except Exception as e:
+        d["rebuild_metrics_error"] = str(e)
 print(json.dumps(d))
 PYEOF
 )
