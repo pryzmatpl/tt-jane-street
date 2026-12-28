@@ -372,6 +372,82 @@ not what you expect it to say.
 
 ---
 
+## The bug that only the silicon could find
+
+The verification story above is a cascade: the assembler is checked
+against the RTL, the programs are checked against a *model* of the
+engine, and the model is checked against the RTL. Each level has its
+own tests. For months they were all green.
+
+Then the protocols were run on the RTL itself, and SPI came out
+misaligned.
+
+**What the tests were checking.** The protocol tests run the programs
+against `tools/engine.py` — a cycle-accurate model of the engine,
+written from `src/pio.sv`. The assembler is checked against the RTL, so
+the two agree on what an instruction word means. But no test checked
+that the model and the silicon agree on what a *program* does. A model
+that expired a delay one cycle early would make every protocol test
+pass and every protocol wrong.
+
+So `test/tb_protocol_dump.v` was written: it loads a program into the
+real RTL over the real host bus, runs it, dumps the pin levels one per
+cycle, and `tools/check_protocols_on_rtl.py` decodes that file with the
+same receivers the model tests use. With `--compare-model` it also
+diffs the model's trace against the RTL's, cycle for cycle.
+
+**What it found.** SPI needs *two* engines — one drives the data, one
+the clock. Watching the two halves come out misaligned found a bug in
+the host bus, and it was two bugs wearing a trenchcoat:
+
+1. `HR_ENGINE` had no offset of its own in the write-decode map. It
+   fell through to `8'h00` — the **PC** — so a write to the `ENGINE`
+   register also wrote the program counter of whichever engine the
+   window was showing. `HR_INSTR_A` had the same hole.
+2. The engine index was latched on the same clock edge the write was
+   decoded, so a write to `ENGINE` committed against the **previous**
+   engine. The window moved to the new engine one write late.
+
+Together: *"load engine 1's program"* put it into engine 0, and moved
+engine 0's PC. The chip has four engines and no host could use more
+than one.
+
+**Why every test was green.** The chip's own testbench only ever
+addresses engine 0. The model tests only ever run one engine. The bug
+lived in the *second* engine — which is exactly the thing the design
+is for, and exactly the thing no test touched until SPI was put on the
+RTL by hand.
+
+**The fix** is two lines: the `ENGINE` register gets an offset of its
+own, and the commit takes the engine index from the data for a write to
+`HR_ENGINE`. Seven protocols now pass on the RTL and the model agrees
+with the silicon on every cycle of them.
+
+**The lesson.** A model is not a measurement. Checking the assembler
+against the RTL checks what an instruction *means*; it does not check
+what a *program* does. Those are different claims, and the gap between
+them is where this bug lived. The only way to close it was to run the
+program on the silicon and read the pins.
+
+### And the same lesson applies to the artefacts
+
+The fix landed at 21:43. The GDS in `submission/` was built at 15:06.
+So the shipped gate-level netlist, LEF, metrics and precheck all
+describe the chip **before** the fix — a chip that could not address
+more than one engine.
+
+The fix changes two lines of decode logic, and it is tempting to argue
+that no timing path depends on them. But that is an argument, not a
+measurement, and a tape-out does not take arguments. The flow has to be
+re-run on the fixed RTL and the gate re-measured, and the precheck has
+to pass on the new GDS.
+
+**The same lesson, twice: a thing is not verified because you have a
+good reason to believe it. It is verified because you ran it and read
+the output.**
+
+---
+
 ## The FPGA proof
 
 The FPGA front is the part of the project that turns the central claim
