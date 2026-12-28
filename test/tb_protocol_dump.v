@@ -82,7 +82,7 @@ module tb_protocol_dump;
   integer    cycle_count = 0;
   always @(posedge clk) cycle_count <= cycle_count + 1;
 
-  // The host's data nibbles go onto the four bidirectional pins, and
+  // THE HOST'S DATA NIBBLES go onto the four bidirectional pins, and
   // the write payload rides on uio_in[7:4], one nibble per cycle.
   // uio_in[3:0] are the protocol pins, and the chip drives them, so
   // the host leaves them alone.
@@ -92,13 +92,33 @@ module tb_protocol_dump;
   // it, but Icarus does not, and the error it gives ("unable to bind
   // wire/reg/memory") hides the real problem.  The chip's own
   // testbench has the same note for the same reason.
-  wire [7:0] uio_in = {host_d, 4'd0};
+  wire [7:0] uio_in;
+
+  // THE HOST'S PROTOCOL PINS.
+  //
+  // Three of the ten protocols are HOST-DRIVEN: LIN and JTAG are
+  // clocked by the host, and one-wire's slave answers on the master's
+  // own wire.  In each case the chip SAMPLES a pin the host drives.
+  //
+  // The host's pin levels ride on uio_in[3:0], which is where the
+  // chip reads the bidirectional protocol bus from.  A host pin that
+  // the chip is NOT driving at the moment reads back as whatever the
+  // host put there, which is exactly what a real bus does.
+  reg [3:0] host_pins = 4'd0;
+
+  assign uio_in = {host_d, 4'd0};
+
+  // RX2 (pin 6) is a SAMPLED-ONLY pin: it comes from ui_in[6].
+  // The tampled-only pins are 4..7 and they map to ui_in[7:4], so
+  // pin 6 is ui_in[6].
+  wire rx2 = host_pins[2];
 
   assign ui_in[0]   = host_we;
   assign ui_in[3:1] = host_addr[2:0];
   assign ui_in[4]   = host_addr[3];
   assign ui_in[7]   = host_dvalid;
-  assign ui_in[6:5] = 2'd0;
+  assign ui_in[6]   = rx2;
+  assign ui_in[5]   = 1'b0;
 
   // ── the DUT ────────────────────────────────────────────────────
 
@@ -145,7 +165,89 @@ module tb_protocol_dump;
     end
   endtask
 
+  // THE HOST'S CLOCK, as a task the stimulus file calls.
+  task host_clock_pulse(input integer half_cycles);
+    integer k;
+    begin
+      for (k = 0; k < half_cycles; k = k + 1) begin
+        host_pins[2] <= 1'b1;
+        @(posedge clk);
+      end
+      for (k = 0; k < half_cycles; k = k + 1) begin
+        host_pins[2] <= 1'b0;
+        @(posedge clk);
+      end
+    end
+  endtask
+
   // ── the program file ───────────────────────────────────────────
+
+  // ── the host's stimulus ──────────────────────────────────────────
+  //
+  // THE HOST CLOCK.
+  //
+  // LIN and JTAG are clocked by the host, so the host has to produce a
+  // clock.  It rides on host_pins[2] -- RX2 -- which is where the
+  // JTAG program waits for TCK and where the LIN program waits for
+  // the host's clock.
+  //
+  // THE HOST'S CLOCK HAS TO BE A SEPARATE PROCESS, not a loop inside
+  // the initial block, because the program WAITS for the host's
+  // clock: the chip holds until the pin reaches the level, so the
+  // host has to keep clocking while the program is running.
+  //
+  // The clock is a square wave whose half-period is +hostclk= cycles.
+  // It rides on host_pins[2] -- RX2 -- which is where the JTAG
+  // program waits for TCK and where the LIN program waits for the
+  // host's clock.
+  integer    hostclk_period;
+  integer    hostclk_half;
+  reg        hostclk_running;
+
+  // THE SAMPLED-ONLY PINS THE HOST DRIVES.
+  //
+  // RX0..RX3 are pins 4..7 and they come from ui_in[7:4].  Two of them
+  // are already the host bus: ui_in[7] is HOST_DVALID and ui_in[4] is
+  // HOST_A3.
+  //
+  //   RX1 = pin 5 -> ui_in[5]   free
+  //   RX2 = pin 6 -> ui_in[6]   free
+  //
+  // So a host-driven program that waits on RX1 or RX2 can be driven.
+  // One that waits on RX0 or RX3 cannot: those two pins carry the
+  // host bus, and the chip reads them as the bus, not as protocol
+  // pins.  The host bus is idle while the program runs, so driving
+  // HOST_DVALID for a protocol reason would be read as a write.
+  //
+  // JTAG waits on RX2 -- TCK -- and that is ui_in[6], which is free.
+  // LIN waits on RX0 -- the host's clock -- and that is ui_in[4],
+  // which is HOST_A3.  The LIN program therefore cannot be driven by
+  // this testbench without the host bus going quiet, and it is left
+  // to a testbench that knows that.
+  // THE CLOCK IS DIVIDED, not toggled every cycle.  Toggling every
+  // posedge gives a period of TWO cycles whatever +hostclk= says, so
+  // the host's clock would be 20 MHz -- far too fast for a program
+  // that waits for it.  The counter makes the half-period the number
+  // of cycles the plusarg asks for.
+  integer hostclk_count = 0;
+
+  always @(posedge clk) begin
+    if (hostclk_running && hostclk_half > 0) begin
+      hostclk_count <= hostclk_count + 1;
+      if (hostclk_count >= hostclk_half - 1) begin
+        hostclk_count <= 0;
+        host_pins[2]  <= ~host_pins[2];
+      end
+    end else begin
+      hostclk_count <= 0;
+    end
+  end
+
+  // THE HOST'S DATA.
+  //
+  // host_pins[0] is RX0, which is where the JTAG program samples TDI.
+  reg [3:0]  host_data_bits;
+  integer    host_data_index;
 
   reg [1023:0] prog_file;
   reg [1023:0] prog_file2;
@@ -174,6 +276,8 @@ module tb_protocol_dump;
     if (!$value$plusargs("engine=%d", eng)) eng = 0;
     if (!$value$plusargs("cycles=%d", ncycles)) ncycles = 200000;
     if (!$value$plusargs("osr=%h", osr_value)) osr_value = 32'h0;
+    if (!$value$plusargs("hostclk=%d", hostclk_period)) hostclk_period = 0;
+    hostclk_half = hostclk_period;
 
     // Read the program's words, one hex word per line.
     prog_count = 0;
@@ -292,6 +396,9 @@ module tb_protocol_dump;
       host_write(W_ENGINE, 32'd0);
     end
 
+    // THE HOST'S CLOCK STARTS HERE AND RUNS FOR THE WHOLE PROGRAM.
+    hostclk_running = (hostclk_half > 0);
+
     // Run, and write one line per cycle.
     //
     // THE SAMPLE POINT IS THE NEGEDGE, and that is not a detail.
@@ -321,6 +428,7 @@ module tb_protocol_dump;
               uio_out[4], uio_out[5]);
     end
     $fclose(fd);
+    hostclk_running = 1'b0;
 
     // The engine's own state, so a program that is not running is
     // distinguishable from one that runs but drives nothing.
