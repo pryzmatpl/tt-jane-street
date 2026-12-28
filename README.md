@@ -34,6 +34,54 @@ The full description is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Tapeout status
 
+### Where it stands now
+
+The design is **timing-closed**. Measured from the **25 ns** run — the
+one whose artefacts are shipped in `submission/` — on 2026-12-28:
+
+| check | measured | acceptance |
+|---|---|---|
+| **Setup violations, slow corner** | **0** | 0 ✅ |
+| **Hold violations** | **0** | 0 ✅ |
+| Worst setup slack (slow corner) | **+0.6722 ns** | ≥ 0 ✅ |
+| Setup TNS (slow corner) | **0** | 0 ✅ |
+| fmax (slow corner) | **41.1052 MHz** | ≥ 40 MHz (the 25 ns constraint) ✅ |
+| Routing DRC | **0** | 0 ✅ |
+| Lint errors | **0** | 0 ✅ |
+| Power grid violations (VPWR / VGND) | **0 / 0** | 0 ✅ |
+| Antenna violating nets | **0** | 0 ✅ |
+| Disconnected pins (critical) | **0** | 0 ✅ |
+| Die bbox | `1724.16 × 710.64 µm` | exactly the 8×4 boundary ✅ |
+| KLayout SG13CMOS5L DRC (precheck) | **0 errors, 33 checks** | 0 ✅ |
+| **Tiny Tapeout precheck** | **running on the shipped artefact** | — |
+
+The clock is **25 ns (40 MHz)**. The Jane Street FAQ sets no target
+frequency — *"There's no target. Pick one that closes timing after
+place-and-route"* — and this design counts protocol bit periods in
+clock cycles, so the period is a free variable. It was moved from 17 ns
+to close the slow corner; the full reasoning, and the measurement that
+closed the gate, are in
+[docs/CLOCK-PERIOD-CONSISTENCY.md](docs/CLOCK-PERIOD-CONSISTENCY.md)
+and [docs/submission-readiness-2027-01-18.md](docs/submission-readiness-2027-01-18.md).
+
+**The clock is a single source of truth.** `CLOCK_HZ` is a built-in
+assembler symbol read from the chip's own `src/config.json`, and every
+protocol program derives its bit period from it:
+
+```
+.equ uart_bit_period, CLOCK_HZ / 9600      ; 4166 cycles -> 9601.5 baud
+.equ spi_bit_period,  CLOCK_HZ / 1000000   ; 40 cycles   -> 1.000 MHz
+.equ i2c_bit_period,  CLOCK_HZ / 100000    ; 400 cycles  -> 100.0 kHz
+```
+
+That matters more than it looks: before this, the bit periods were
+literals computed for the old 60 MHz clock, so at 40 MHz they ran at
+**2/3 of their claimed rates** — I2C 100 kHz had become 66.7 kHz, below
+the fast-mode floor. A test now fails if any shipped program carries a
+hard-coded bit period.
+
+### The history
+
 The physical design closes. Measured from the **released** run
 (`v1.0-tapeout`):
 
