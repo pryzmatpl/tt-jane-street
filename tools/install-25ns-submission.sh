@@ -50,6 +50,24 @@ cp "$SRC/lef/$TOP.lef"        submission/lef/$TOP.lef
 cp "$SRC/pnl/$TOP.pnl.v"      submission/netlist/$TOP.nl.v
 cp "$SRC/metrics.json"        submission/metrics.json
 
+# The TRACKED blobs, too -- and this is not redundant.
+#
+# The CI's custom-GDS job installs the artefacts with:
+#
+#   cp submission/tt_um_jane_street.lef submission/lef/tt_um_jane_street.lef
+#
+# -- it copies the TRACKED blob, not the decompressed one. When only the
+# decompressed copy was refreshed, the tracked blob stayed on the 17 ns
+# baseline's LEF while the manifests recorded the 25 ns digest, and the
+# CI's digest check failed with "1 computed checksum did NOT match".
+#
+# So the tracked blobs are installed from the same source bytes, and
+# the manifests are rewritten from the tracked blobs -- which is what
+# the CI checks.
+cp "$SRC/gds/$TOP.gds"        submission/$TOP.gds
+cp "$SRC/lef/$TOP.lef"        submission/$TOP.lef
+cp "$SRC/pnl/$TOP.pnl.v"      submission/$TOP.nl.v
+
 # The gzipped copies the repo also ships, regenerated from the new bytes.
 gzip -9 -c submission/gds/$TOP.gds     > submission/$TOP.gds.gz
 gzip -9 -c submission/netlist/$TOP.nl.v > submission/$TOP.nl.v.gz
@@ -64,6 +82,10 @@ echo "=== rewrite the digest manifest from the bytes on disk ==="
 
 sha256sum "submission/gds/$TOP.gds" "submission/lef/$TOP.lef" "submission/netlist/$TOP.nl.v" \
   "submission/$TOP.gds.gz" "submission/$TOP.nl.v.gz" "submission/metrics.json" > submission/SHA256SUMS
+
+# The manifest is checked against the TRACKED blobs as well, because
+# that is what the CI copies into submission/lef and submission/netlist.
+sha256sum -c submission/SHA256SUMS || exit 1
 
 cat submission/DIGESTS.sha256
 
