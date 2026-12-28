@@ -91,3 +91,8 @@ test/gate_level_netlist.v
 # that would catch the GDS blob are negated.
 !submission/
 !submission/*.gds.gz
+
+# The FPGA front's build outputs.  The sources are in fpga/ and they
+# ARE tracked; the netlist, the bitstream and the JTAG samples are
+# build products, and the bitstream is 4 MB of binary.
+fpga/build/

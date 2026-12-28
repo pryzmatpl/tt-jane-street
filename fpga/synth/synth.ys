@@ -1,0 +1,61 @@
+# ===========================================================================
+# synth.ys -- yosys synthesis for the Jane Street protocol emulator on
+# xc7z010 (the ALINX AX7010).
+#
+# The design is the Tiny Tapeout RTL, UNCHANGED, plus a JTAG bridge and a
+# BSCANE2 scan path.  Nothing about the chip itself is specialised for the
+# FPGA: the point is to run the taped-out logic on real silicon.
+#
+# The Zynq's PS is NOT part of this design.  The PL is programmed on its
+# own over JTAG; the PS (if the operator boots one) talks to the PL over
+# AXI, which is a later concern.
+#
+# BSCANE2 is the Xilinx primitive that gives user logic access to the
+# JTAG TAP.  It is not a synthesizable function: it is a black box that
+# the FPGA fabric implements.  yosys ships the declaration in
+# xilinx/cells_xtra.v but does NOT read that file automatically, so it is
+# read here as a library.  The `(* keep *)` attribute on the cell stops
+# yosys from optimising it away.
+#
+# THE RTL PATHS ARE THE POINT OF THIS FILE
+#
+# `../src/pio.sv` and `../src/project.sv` are THIS REPOSITORY'S OWN
+# sources -- the same files the Tiny Tapeout flow reads, the same files
+# the gate-level netlist was built from.  There is no second copy of the
+# RTL anywhere in the FPGA flow, so the bitstream cannot drift away from
+# the tape-out.  If a change lands in src/, the FPGA picks it up on the
+# next build and nothing else has to be edited.
+#
+# The paths are relative to the `fpga/` directory, which is where
+# build.sh runs yosys from.  See build.sh.
+# ===========================================================================
+
+# The Jane Street RTL, verbatim, from this repository.
+read_verilog -sv ../src/pio.sv
+read_verilog -sv ../src/project.sv
+
+# The bridge and the top level.
+read_verilog -sv rtl/jane_jtag_bridge_x.v
+read_verilog -sv rtl/jane_top_x.v
+
+# The Xilinx cell library, from the OSS CAD Suite.
+#
+# yosys expands shell-style environment variables in filenames, so
+# ${CELLS_LIB} is substituted here.  build.sh sets it, with the same
+# default it had before, and it is exported rather than passed on the
+# command line so that this file stays the single place that names the
+# library.
+read_verilog -sv -lib ${CELLS_LIB}
+
+hierarchy -top jane_top_x
+check -assert
+
+synth_xilinx -family xc7 -top jane_top_x -flatten
+
+opt -full
+
+# The netlist for nextpnr.
+write_json build/jane.json
+write_verilog build/jane_synth.v
+
+stat
