@@ -62,7 +62,6 @@ module tb_protocol_dump;
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
-  wire [7:0] uio_in;
 
   reg rst_n = 1'b0;
 
@@ -71,14 +70,35 @@ module tb_protocol_dump;
   reg [3:0]  host_addr   = 4'd0;
   reg        host_we     = 1'b0;
 
+  // The cycle counter, so the header can say when each engine was
+  // enabled.  It is declared HERE because the host_write task below
+  // uses it, and Verilog does not allow a declaration after a use --
+  // Icarus rejects it with an error that points at the task rather
+  // than at the real cause.
+  // The simulation cycle counter.  It counts CLOCK EDGES, not host
+  // writes: a host write takes eleven cycles, and the offset between
+  // the model and the RTL -- and the skew between the two engines of a
+  // pair -- is measured in CLOCK cycles.
+  integer    cycle_count = 0;
+  always @(posedge clk) cycle_count <= cycle_count + 1;
+
+  // The host's data nibbles go onto the four bidirectional pins, and
+  // the write payload rides on uio_in[7:4], one nibble per cycle.
+  // uio_in[3:0] are the protocol pins, and the chip drives them, so
+  // the host leaves them alone.
+  //
+  // EVERY SIGNAL IS DECLARED BEFORE IT IS USED.  Verilog allows a
+  // declaration-after-use inside a module body and some tools accept
+  // it, but Icarus does not, and the error it gives ("unable to bind
+  // wire/reg/memory") hides the real problem.  The chip's own
+  // testbench has the same note for the same reason.
+  wire [7:0] uio_in = {host_d, 4'd0};
+
   assign ui_in[0]   = host_we;
   assign ui_in[3:1] = host_addr[2:0];
   assign ui_in[4]   = host_addr[3];
   assign ui_in[7]   = host_dvalid;
   assign ui_in[6:5] = 2'd0;
-
-  // The payload nibble rides on the chip's output pins.
-  assign uio_out[7:4] = host_d;
 
   // ── the DUT ────────────────────────────────────────────────────
 
@@ -128,9 +148,12 @@ module tb_protocol_dump;
   // ── the program file ───────────────────────────────────────────
 
   reg [1023:0] prog_file;
+  reg [1023:0] prog_file2;
   reg [1023:0] out_file;
   reg [31:0]   prog_words [0:63];
+  reg [31:0]   prog_words2 [0:63];
   integer      prog_count;
+  integer      prog_count2;
   integer      eng;
   integer      ncycles;
   integer      fd;
@@ -138,6 +161,9 @@ module tb_protocol_dump;
   integer      i;
   reg [31:0]   word;
   integer      rc;
+  reg [31:0]   osr_value;
+  integer      enable_cycle;
+  integer      enable_cycle2;
 
   initial begin
     if (!$value$plusargs("prog=%s", prog_file)) begin
@@ -147,6 +173,7 @@ module tb_protocol_dump;
     if (!$value$plusargs("out=%s", out_file)) out_file = "/tmp/wave.txt";
     if (!$value$plusargs("engine=%d", eng)) eng = 0;
     if (!$value$plusargs("cycles=%d", ncycles)) ncycles = 200000;
+    if (!$value$plusargs("osr=%h", osr_value)) osr_value = 32'h0;
 
     // Read the program's words, one hex word per line.
     prog_count = 0;
@@ -166,6 +193,10 @@ module tb_protocol_dump;
     $display("tb_protocol_dump: %0d words, engine %0d, %0d cycles",
              prog_count, eng, ncycles);
 
+    cycle_count = 0;
+    enable_cycle = 0;
+    enable_cycle2 = 0;
+
     // Reset.
     rst_n = 1'b0;
     repeat (10) @(posedge clk);
@@ -179,20 +210,127 @@ module tb_protocol_dump;
       host_write(W_INSTR_D, prog_words[i]);
     end
 
+    // The SECOND program, for the two-engine protocols: the data half
+    // goes in engine 0 and the clock half in engine 1.  The two
+    // engines' side-sets are OR-ed onto the shared pin bus, which is
+    // how a protocol with two independent lines works on this chip.
+    if ($value$plusargs("prog2=%s", prog_file2)) begin
+      prog_count2 = 0;
+      fd = $fopen(prog_file2, "r");
+      if (fd == 0) begin
+        $display("FATAL cannot open %0s", prog_file2);
+        $finish;
+      end
+      while (!$feof(fd) && prog_count2 < 64) begin
+        word = 32'h0;
+        rc = $fscanf(fd, "%h", word);
+        if (rc != 1) break;
+        prog_words2[prog_count2] = word;
+        prog_count2 = prog_count2 + 1;
+      end
+      $fclose(fd);
+      $display("tb_protocol_dump: second program, %0d words", prog_count2);
+    end
+
+    // The OSR holds the byte the program transmits.  The host writes it
+    // over the host bus, because the assembler's SET can only load
+    // seven bits and a byte is eight.
+    host_write(W_OSR, osr_value);
+
     // The engine starts at the top of its program.
     host_write(W_PC, 32'd0);
+
+    // The second program, if there is one, goes into engine 1.
+    if (prog_count2 > 0) begin
+      // ONE WRITE IS ENOUGH, and it is enough because the RTL was
+      // FIXED.  See the note in src/pio.sv: a write to HR_ENGINE used
+      // to commit against the PREVIOUS engine index, so writing the
+      // window to engine 1 and then loading a program put the program
+      // into engine 0 -- and also wrote engine 0's PC, because
+      // HR_ENGINE fell through to the PC's offset.
+      host_write(W_ENGINE, 32'd1);
+      for (i = 0; i < prog_count2; i = i + 1) begin
+        host_write(W_INSTR_A, i[31:0]);
+        host_write(W_INSTR_D, prog_words2[i]);
+      end
+      host_write(W_PC, 32'd0);
+      host_write(W_ENGINE, 32'd0);
+    end
+
+    // BOTH ENGINES ARE ENABLED TOGETHER: the two halves of a paired
+    // program have to start at the same moment, or the data slides
+    // relative to the clock.
+    //
+    // The host bus is serial, so the two ENABLE writes are one host
+    // write apart and the second engine therefore starts a few cycles
+    // after the first.  That offset is REAL and the program has to
+    // tolerate it, so the cycle at which each engine was enabled is
+    // written into the waveform file's header and the Python side
+    // aligns the model's trace to it.
+    // EACH ENGINE IS ENABLED EXACTLY ONCE.
+    //
+    // The RTL's ENABLE write does three things: it sets the enabled
+    // flag, it CLEARS THE DELAY, and it releases the pins.  So
+    // enabling an engine that is already running does not leave it
+    // alone -- it resets its delay counter, which shifts its phase
+    // relative to the clock and destroys the alignment the two halves
+    // of a paired program depend on.
+    //
+    // The first version of this testbench enabled engine 1 twice --
+    // once to start it and once "to be sure" -- and the clock half's
+    // phase was reset half way through, so the data slid relative to
+    // the clock and the SPI receiver read the wrong bits.
+    //
+    // So: engine 0 first, then engine 1, and each exactly once.
+    enable_cycle = cycle_count;
     host_write(W_ENABLE, 32'h1);
+    enable_cycle = cycle_count;
+    if (prog_count2 > 0) begin
+      host_write(W_ENGINE, 32'd1);
+      host_write(W_ENABLE, 32'h1);
+      enable_cycle2 = cycle_count;
+      host_write(W_ENGINE, 32'd0);
+    end
 
     // Run, and write one line per cycle.
+    //
+    // THE SAMPLE POINT IS THE NEGEDGE, and that is not a detail.
+    //
+    // Sampling at the posedge reads uio_out in the ACTIVE region of
+    // the same edge the chip's always_ff updates in, so the value read
+    // is whichever the scheduler happened to do first -- the OLD
+    // value or the NEW one, at random.  A waveform read that way has
+    // a one-cycle race at every transition, and comparing it against
+    // the model gives a disagreement at every edge.
+    //
+    // The negedge is half a cycle away from either update, so the
+    // value read is the one that was STABLE during the cycle.  That is
+    // the value the pin really had, and it is what the model's trace
+    // holds too.
     fd = $fopen(out_file, "w");
+    // The header: the cycle at which each engine was enabled.  The
+    // Python side aligns the model's trace to it, because the model
+    // starts at cycle 0 and the RTL starts after the host has loaded
+    // the program.
+    $fwrite(fd, "# enable %0d %0d\n", enable_cycle, enable_cycle2);
     for (cycle = 0; cycle < ncycles; cycle = cycle + 1) begin
-      @(posedge clk);
+      @(negedge clk);
       $fwrite(fd, "%0d %0d %0d %0d %0d %0d %0d\n",
               cycle,
               uio_out[0], uio_out[1], uio_out[2], uio_out[3],
               uio_out[4], uio_out[5]);
     end
     $fclose(fd);
+
+    // The engine's own state, so a program that is not running is
+    // distinguishable from one that runs but drives nothing.
+    // A string literal cannot span lines in Verilog, so each $display
+    // is one line.
+    $display("tb_protocol_dump: pin bus %014x, output enable %014x", dut.u_pio.pin_out, dut.u_pio.pin_oe);
+    // The generate array cannot be indexed by a variable in Verilog, so
+    // the state of engine 0 is reported directly.  It is the engine
+    // the example programs use.
+    $display("tb_protocol_dump: engine0 pc=%0d osr=%08x en=%0b mask=%04x val=%04x instr0=%08x", dut.u_pio.g_engine[0].pc, dut.u_pio.g_engine[0].osr, dut.u_pio.g_engine[0].enabled, dut.u_pio.g_engine[0].side_reg_mask, dut.u_pio.g_engine[0].side_reg_val, dut.u_pio.g_engine[0].instr_mem[0]);
 
     $display("tb_protocol_dump: wrote %0d cycles to %0s", ncycles, out_file);
     $finish;

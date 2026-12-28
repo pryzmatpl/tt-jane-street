@@ -337,6 +337,24 @@ module jane_street_pio #(
       HR_ENABLE:   wr_offset = 8'h14;
       HR_IRQ_FLAG: wr_offset = 8'h18;
       HR_PIN_OUT:  wr_offset = 8'h1C;
+      // HR_ENGINE AND HR_INSTR_A ARE NOT ENGINE STATE.
+      //
+      // They are chip-side registers: they say WHICH engine the window
+      // is showing and WHICH instruction word the loader is aiming at.
+      // They are written in the host block, and writing them must NOT
+      // touch any engine's state.
+      //
+      // The offset they used to fall through to was 8'h00 -- the PC.
+      // So a write to HR_ENGINE also wrote the PC of whichever engine
+      // the window was showing, and a write to HR_INSTR_A also wrote
+      // the PC.  The symptom was not a wrong program: it was a
+      // program that started at the wrong place, and only when the
+      // host addressed a second engine.
+      //
+      // The case here gives them an offset of their own, and the
+      // engine-state write below ignores it.
+      HR_ENGINE:   wr_offset = 8'h20;
+      HR_INSTR_A:  wr_offset = 8'h24;
       default:     wr_offset = 8'h00;
     endcase
   end
@@ -772,7 +790,18 @@ module jane_street_pio #(
         commit_data_q   <= wdata;
         commit_is_instr <= (addr == HR_INSTR_D);
         commit_word_idx <= host_instr_idx;
-        commit_engine   <= host_engine;
+        // THE ENGINE INDEX FOR THIS WRITE.
+        //
+        // A write to HR_ENGINE selects a DIFFERENT engine, so it must
+        // not be committed against the engine it is selecting away
+        // from -- otherwise writing ENGINE also wrote the PC of the
+        // old engine, and the host's "load engine 1's program" put
+        // engine 1's program into engine 0.
+        //
+        // So the index is taken from the DATA for a write to
+        // HR_ENGINE, and from the current window otherwise.
+        commit_engine   <= (addr == HR_ENGINE) ? wdata[IDX_W-1:0]
+                                               : host_engine;
 
         // The two chip-side registers live here, because they are not
         // per-engine state: they say WHICH engine the window is
