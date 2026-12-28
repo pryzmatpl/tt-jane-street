@@ -128,6 +128,65 @@ def main() -> int:
         return 1
     pre = doc.split(BEGIN)[0]
     post = doc.split(END)[1]
+
+    # The prose gate status is derived from the measurement too, so the
+    # document cannot read "not_run" while the table holds a number, nor
+    # read "closed" without the count being exactly 0.
+    pre = pre.replace(
+        "The run has not yet produced\n`runs/wokwi/final/metrics.json`; this "
+        "section is filled from that file,\nverbatim, when the run finishes.",
+        "Every value below is read verbatim from the run's own\n"
+        "`runs/wokwi/final/metrics.json`.")
+
+    # The gate sentences live on BOTH sides of the markers: the status
+    # banner before the table, the closing statement after it. Patch both.
+    def patch_gate(text):
+        if setup_count == 0:
+            text = text.replace(
+                "**Gate status: `not_run`.**",
+                "**Gate status: CLOSED -- the measured setup violation count "
+                "is exactly `0`.**")
+            text = text.replace(
+                "**The setup gate is closed only if the measured\n"
+                "`timing__setup_vio__count__corner:nom_slow_1p08V_125C` is "
+                "exactly `0`.**",
+                "**The setup gate IS closed: the measured count is exactly "
+                "`0`.**\n"
+                "`timing__setup_vio__count__corner:nom_slow_1p08V_125C` = `0`.")
+            text = text.replace(
+                "Until that file exists, the gate is `not_run` -- not closed, "
+                "not failed.",
+                "The gate is closed.")
+            text = text.replace(
+                "Until that file exists, the gate is `not_run` \u2014 not closed, "
+                "not failed.",
+                "The gate is closed.")
+        elif setup_count is not None:
+            text = text.replace(
+                "**Gate status: `not_run`.**",
+                f"**Gate status: OPEN -- the measured setup violation count is "
+                f"`{setup_count}`, not 0.**")
+            text = text.replace(
+                "**The setup gate is closed only if the measured\n"
+                "`timing__setup_vio__count__corner:nom_slow_1p08V_125C` is "
+                "exactly `0`.**",
+                f"**The setup gate is NOT closed: the measured count is "
+                f"`{setup_count}`, not 0.**\n"
+                f"`timing__setup_vio__count__corner:nom_slow_1p08V_125C` = "
+                f"`{setup_count}`.")
+            text = text.replace(
+                "Until that file exists, the gate is `not_run` -- not closed, "
+                "not failed.",
+                "The gate is open.")
+            text = text.replace(
+                "Until that file exists, the gate is `not_run` \u2014 not closed, "
+                "not failed.",
+                "The gate is open.")
+        return text
+
+    pre = patch_gate(pre)
+    post = patch_gate(post)
+
     open(DOC, "w").write(pre + "\n".join(out) + post)
     print(f"table filled from {mpath}")
     print(verdict)
