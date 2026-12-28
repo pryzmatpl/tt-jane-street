@@ -57,13 +57,31 @@ REPO = "/home/piotro/.jaisiu/workspace/tt-jane-street"
 SUB = os.path.join(REPO, "submission")
 # The live FPGA build.
 BUILD = os.path.join(REPO, "fpga", "build")
-ROUTE = os.path.join(BUILD, "route2")
-
 def sh(cmd):
     try:
         return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20).stdout.strip()
     except Exception:
         return ""
+
+# WHICH route directory is live.  There are several (route1 is dead, route2
+# diverged and was killed, route3 carries --router2-cong-mult 1.3), and
+# hard-coding one of them is how this monitor went wrong the first time.
+# Pick the most recently MODIFIED nextpnr.log, and say which one it is.
+_route = ""
+_best = -1
+try:
+    for name in sorted(os.listdir(BUILD)):
+        if not name.startswith("route"):
+            continue
+        lg = os.path.join(BUILD, name, "nextpnr.log")
+        if os.path.isfile(lg):
+            age = os.path.getmtime(lg)
+            if age > _best:
+                _best = age
+                _route = name
+except Exception:
+    pass
+ROUTE = os.path.join(BUILD, _route) if _route else os.path.join(BUILD, "route3")
 
 d = {
     # Which artefact this tick describes.  The clock period is part of
@@ -71,8 +89,11 @@ d = {
     # designs and confusing them is what made this monitor lie.
     "artefact": "submission (25 ns)",
     "final": os.path.isfile(os.path.join(SUB, "metrics.json")),
-    # The live P&R, in the repository's own tree.
-    "pnr_alive": int(sh("pgrep -f 'oxc7/libexec/nextpnr' | wc -l") or 0),
+    # The live P&R, in the repository's own tree.  Count with ps, NOT
+    # `pgrep -f ... | wc -l`: pgrep's pattern matches the shell that is
+    # running the pgrep itself, so it counted a phantom process extra.
+    "pnr_alive": len(sh("ps -eo cmd | grep 'oxc7/libexec/nextpnr' | grep -v grep").splitlines()),
+    "route": _route,
     "fasm": os.path.isfile(os.path.join(ROUTE, "jane.fasm")),
     "bit": os.path.isfile(os.path.join(BUILD, "jane.bit")),
     "router_iter": sh("tail -1 %s/nextpnr.log 2>/dev/null" % ROUTE)[-120:],
