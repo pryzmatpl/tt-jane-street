@@ -13,14 +13,17 @@
 ; holds the line level for the delay.
 ;
 ; The bit period is a number in the program:
-;   .equ i2c_bit_period, 600    ; 100 kHz at 60 MHz
+;   .equ i2c_bit_period, CLOCK_HZ / 100000   ; 100 kHz
+;
+; The period is DERIVED from CLOCK_HZ, which the assembler reads from
+; the chip's own src/config.json.
 ;
 ; This file is the START+ADDRESS/DATA transmitter. The ACK clock is
 ; the ninth clock: the engine releases SDA and samples it with IN
 ; (ISR <- the pin level) -- see i2c_ack below.
 
-.equ i2c_bit_period, 600
-.equ i2c_half_bit, 300
+.equ i2c_bit_period, CLOCK_HZ / 100000
+.equ i2c_half_bit, i2c_bit_period / 2
 
         .org 0
 

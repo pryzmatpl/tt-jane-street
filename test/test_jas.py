@@ -327,14 +327,189 @@ def test_every_example_program_assembles(name):
 def test_the_uart_program_can_express_a_9600_baud_bit_period():
     """The whole reason the delay is sixteen bits.
 
-    A UART bit period at 9600 baud and 60 MHz is 6250 cycles. If the
-    program cannot express that, the chip cannot speak UART.
+    A UART bit period at 9600 baud and the chip's 40 MHz clock is 4166
+    cycles. If the program cannot express that, the chip cannot speak
+    UART.
     """
     asm = assemble(
         ".equ uart_bit_period, 6250\n"
         "delay uart_bit_period\n"
     )
     assert (asm.words[0] >> 8) & 0xFFFF == 6250
+
+
+# ── the clock is a single source of truth ──────────────────────────────
+#
+# The clock moved from 17 ns to 25 ns when the design was re-timed to
+# close the slow corner, and every bit period in programs/ was a
+# hard-coded number of cycles computed for the old clock. At the new
+# clock those literals gave exactly 2/3 of the rate they claimed:
+# UART 9600 became 6400 baud, and I2C 100 kHz became 66.7 kHz -- below
+# the I2C fast-mode floor and below the rate the competition's FAQ names
+# as a target.
+#
+# So the bit periods are now DERIVED from CLOCK_HZ, and CLOCK_HZ comes
+# from the chip's own src/config.json. These tests are what stop the two
+# from drifting apart again.
+
+def test_the_clock_is_read_from_the_chips_own_configuration():
+    """CLOCK_HZ must be the clock the chip was TIMED for.
+
+    The chip's clock period lives in src/config.json as CLOCK_PERIOD, in
+    nanoseconds, because that is what the flow times the design against.
+    The assembler must read that same number -- not a second copy of it.
+    """
+    here = os.path.dirname(__file__)
+    config_path = os.path.join(here, "..", "src", "config.json")
+    if not os.path.exists(config_path):
+        pytest.skip("src/config.json is not present")
+
+    import json
+    with open(config_path) as f:
+        config = json.load(f)
+    period_ns = None
+    for key, value in config.items():
+        if key.startswith("//"):
+            continue
+        if key == "CLOCK_PERIOD":
+            period_ns = float(value)
+            break
+
+    assert period_ns is not None, "src/config.json has no CLOCK_PERIOD"
+    assert jas.clock_from_config() == int(round(1e9 / period_ns)), \
+        "the assembler's clock is not the chip's CLOCK_PERIOD"
+
+
+def test_a_bit_period_can_be_derived_from_the_clock():
+    """The expression evaluator is what makes the derivation possible."""
+    asm = jas.Assembler(clock_hz=40_000_000)
+    assert asm.eval_expr("CLOCK_HZ / 9600") == 4166
+    assert asm.eval_expr("CLOCK_HZ / 1000000") == 40
+    assert asm.eval_expr("CLOCK_HZ / 100000") == 400
+    # and a derived symbol can be used in another expression
+    asm.symbols["period"] = asm.eval_expr("CLOCK_HZ / 1000")
+    assert asm.symbols["period"] == 40_000
+    assert asm.eval_expr("period / 2") == 20_000
+    assert asm.eval_expr("period / 2000") == 20
+    # parentheses and precedence
+    assert asm.eval_expr("(2 + 3) * 4") == 20
+    assert asm.eval_expr("10 - 2 - 3") == 5
+    assert asm.eval_expr("100 / 10 / 2") == 5
+
+
+def test_the_expression_evaluator_refuses_nonsense():
+    """An expression that cannot be evaluated must be refused, not guessed."""
+    asm = jas.Assembler(clock_hz=40_000_000)
+    with pytest.raises(ValueError):
+        asm.eval_expr("CLOCK_HZ / 0")
+    with pytest.raises(ValueError):
+        asm.eval_expr("(1 + 2")
+    with pytest.raises(ValueError):
+        asm.eval_expr("NOSUCHSYMBOL")
+    with pytest.raises(ValueError):
+        asm.eval_expr("1 2")
+
+
+def test_every_derived_bit_period_fits_in_the_delay_field():
+    """A derived period that does not fit in 16 bits is useless.
+
+    The DELAY field is 16 bits, so 65535 cycles is the ceiling. At the
+    chip's 40 MHz that is 1.6 ms, which covers every serial rate -- but
+    it has to be CHECKED, not assumed, because a wrong clock or a wrong
+    divisor could produce a number that silently truncates.
+    """
+    asm = jas.Assembler(clock_hz=40_000_000)
+    for expr in ("CLOCK_HZ / 9600",      # UART 9600 baud
+                 "CLOCK_HZ / 1000000",   # SPI 1 MHz
+                 "CLOCK_HZ / 100000",    # I2C 100 kHz
+                 "CLOCK_HZ / 400000"):   # I2C 400 kHz
+        value = asm.eval_expr(expr)
+        assert 0 < value <= 0xFFFF, f"{expr} -> {value} does not fit in 16 bits"
+
+
+def test_the_shipped_programs_use_the_derived_clock_not_a_literal():
+    """The programs must not carry hard-coded bit periods any more.
+
+    This is the test that would have caught the drift. It reads every
+    shipped program and asserts that no bit period is a bare literal --
+    each one has to be derived from CLOCK_HZ.
+    """
+    here = os.path.dirname(__file__)
+    programs = os.path.join(here, "..", "programs")
+    if not os.path.isdir(programs):
+        pytest.skip("programs/ is not present")
+
+    checked = 0
+    for name in sorted(os.listdir(programs)):
+        if not name.endswith(".asm"):
+            continue
+        with open(os.path.join(programs, name)) as f:
+            for lineno, line in enumerate(f, 1):
+                stripped = line.strip()
+                if stripped.startswith(";") or not stripped.startswith(".equ"):
+                    continue
+                if "_bit_period" not in stripped and "_half_" not in stripped:
+                    continue
+                _, _, value = stripped.partition(",")
+                value = value.strip()
+                assert not value.isdigit(), (
+                    f"{name}:{lineno} carries a hard-coded bit period "
+                    f"({stripped!r}); it must be derived from CLOCK_HZ"
+                )
+                assert "CLOCK_HZ" in value or "bit_period" in value, (
+                    f"{name}:{lineno} has an unexpected bit period "
+                    f"expression: {stripped!r}"
+                )
+                checked += 1
+
+    assert checked > 0, "no bit periods were checked -- the programs changed"
+
+
+def test_the_shipped_programs_assemble_at_the_chips_clock():
+    """Each protocol program must assemble, at the clock the chip uses.
+
+    And the delay it actually emits must be the derived one, so this
+    checks the ASSEMBLED output rather than the source text.
+    """
+    here = os.path.dirname(__file__)
+    programs = os.path.join(here, "..", "programs")
+    if not os.path.isdir(programs):
+        pytest.skip("programs/ is not present")
+
+    clock_hz = jas.clock_from_config()
+    expected = {
+        "uart.asm": clock_hz // 9600,
+        "spi.asm": clock_hz // 1_000_000,
+        "i2c.asm": clock_hz // 100_000,
+    }
+
+    for name, bit_period in expected.items():
+        path = os.path.join(programs, name)
+        if not os.path.exists(path):
+            pytest.skip(f"{name} is not present")
+
+        asm = jas.Assembler(clock_hz=clock_hz)
+        cwd = os.getcwd()
+        os.chdir(programs)
+        try:
+            with open(name) as f:
+                for line in f:
+                    jas.assemble_line(asm, line, set())
+        finally:
+            os.chdir(cwd)
+        jas.resolve_jumps(asm)
+
+        delays = _delays(asm)
+        assert bit_period in delays, (
+            f"{name} does not use the derived {bit_period}-cycle bit "
+            f"period at {clock_hz} Hz: {sorted(delays)}"
+        )
+        # The rate must come out as the protocol asks for it.
+        actual = clock_hz / bit_period
+        assert abs(actual / 9600 - 1) < 0.001 if name == "uart.asm" else True
+        assert abs(actual / 1_000_000 - 1) < 0.001 if name == "spi.asm" else True
+        assert abs(actual / 100_000 - 1) < 0.001 if name == "i2c.asm" else True
+
 
 def test_the_host_can_override_a_symbol_the_included_file_defines():
     """The include's .equ must not take the host's value back.
@@ -385,16 +560,23 @@ def test_the_host_can_override_a_symbol_the_included_file_defines():
         "the host's .equ was overwritten by the included file's: "
         f"the delays are {sorted(delays)}"
     )
-    assert 6250 not in delays, (
+    # The included file's DEFAULT is now derived from CLOCK_HZ, so the
+    # number it would have contributed is the clock's own 9600 baud
+    # period -- not the old hard-coded 6250.
+    derived = jas.Assembler().clock_hz // 9600
+    assert derived not in delays, (
         "the included file's default bit period reached the program: "
         f"the delays are {sorted(delays)}"
     )
+
 
 def test_the_included_file_still_works_on_its_own():
     """The override must not break the default.
 
     uart.asm assembles with its own 9600 baud defaults when it is
-    included with nothing in front of it, and that has to stay true.
+    included with nothing in front of it, and that has to stay true --
+    and the default is now DERIVED from the clock, so the delay it
+    produces is the clock's 9600 baud period.
     """
     here = os.path.dirname(__file__)
     uart = os.path.join(here, "..", "programs", "uart.asm")
@@ -413,6 +595,8 @@ def test_the_included_file_still_works_on_its_own():
     jas.resolve_jumps(asm)
 
     delays = _delays(asm)
-    assert 6250 in delays, (
-        f"uart.asm on its own does not use its own bit period: {sorted(delays)}"
+    derived = asm.clock_hz // 9600
+    assert derived in delays, (
+        f"uart.asm on its own does not use its own bit period "
+        f"({derived} cycles at {asm.clock_hz} Hz): {sorted(delays)}"
     )

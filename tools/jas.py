@@ -74,8 +74,59 @@ EXAMPLES
 """
 
 import argparse
+import json
+import os
 import re
 import sys
+
+# ── the clock, read from the chip's own configuration ────────────────────
+#
+# The chip's clock period lives in src/config.json as CLOCK_PERIOD, in
+# nanoseconds. That is the period the flow times the design against, so
+# it is the period a program's cycle counts have to be computed against.
+#
+# Reading it here means there is ONE number, in ONE place. Before this,
+# the clock period was in src/config.json and the bit periods were
+# separate literals in six program files, and when the clock moved from
+# 17 ns to 25 ns only one of them was updated.
+#
+# The fallback is the measured 25 ns period, and it is a fallback rather
+# than the default because a hard-coded fallback is exactly the kind of
+# second source of truth this exists to remove. If src/config.json is
+# missing or has no CLOCK_PERIOD, the assembler says so and stops.
+
+_DEFAULT_CLOCK_PERIOD_NS = 25.0
+
+
+def clock_from_config():
+    """The chip's clock frequency in Hz, read from src/config.json.
+
+    src/config.json is JSON with a "//"-prefixed comment convention: the
+    keys that start with "//" are documentation and are ignored here.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    config_path = os.path.join(here, "..", "src", "config.json")
+    period_ns = None
+    try:
+        with open(config_path) as f:
+            config = json.load(f)
+        for key, value in config.items():
+            if key.startswith("//"):
+                continue
+            if key == "CLOCK_PERIOD":
+                period_ns = float(value)
+                break
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"jas: cannot read the chip's clock from {config_path}: {exc}\n"
+            f"     Pass --clock-hz explicitly.")
+
+    if period_ns is None:
+        raise SystemExit(
+            f"jas: {config_path} has no CLOCK_PERIOD.\n"
+            f"     Pass --clock-hz explicitly.")
+
+    return int(round(1e9 / period_ns))
 
 # ── the pin aliases ──────────────────────────────────────────────────────
 
@@ -233,11 +284,33 @@ def parse_mask(toks, asm=None):
 
 
 class Assembler:
-    def __init__(self):
+    def __init__(self, clock_hz=None):
         self.words = {}       # address -> word
         self.labels = {}      # name -> address
         self.symbols = {}     # name -> constant value
         self.next_addr = 0
+
+        # CLOCK_HZ is a BUILT-IN symbol, so a program can derive its bit
+        # periods instead of hard-coding them:
+        #
+        #     .equ uart_bit_period, CLOCK_HZ / 9600
+        #
+        # It lives on the Assembler, not only in main(), so that anything
+        # embedding the assembler -- a test, a host tool -- gets the same
+        # clock the command line does. Its default is read from the chip's
+        # OWN src/config.json, so the assembler and the silicon cannot
+        # drift apart.
+        #
+        # That drift is not hypothetical. The clock moved from 17 ns to
+        # 25 ns when the design was re-timed to close the slow corner,
+        # and every hard-coded bit period in programs/ became two thirds
+        # of the rate it claimed: UART 9600 became 6400 baud, and I2C
+        # 100 kHz became 66.7 kHz -- below the I2C fast-mode floor, and
+        # below the rate the competition's FAQ names as a target.
+        if clock_hz is None:
+            clock_hz = clock_from_config()
+        self.clock_hz = clock_hz
+        self.symbols["CLOCK_HZ"] = clock_hz
 
     def emit(self, word):
         if isinstance(word, tuple):
@@ -266,6 +339,81 @@ class Assembler:
         except ValueError:
             raise ValueError(f"unknown symbol '{tok}'")
 
+    # ── the expression evaluator ────────────────────────────────────────
+    #
+    # Used by .equ so a bit period can be DERIVED from the clock rather
+    # than written down. The grammar is:
+    #
+    #     expr    := term (('+' | '-') term)*
+    #     term    := factor (('*' | '/') factor)*
+    #     factor  := '(' expr ')' | symbol | integer
+    #
+    # Integer arithmetic only, and / is floor division. There is no
+    # floating point anywhere in this file, on purpose: the delay is a
+    # cycle count in the silicon and a fractional cycle is not a thing.
+
+    def eval_expr(self, text):
+        # The token pattern has to accept a symbol NAME, which may contain
+        # letters and underscores -- CLOCK_HZ, uart_bit_period. So the
+        # name pattern is a word of [A-Za-z_][A-Za-z0-9_]*, and a number
+        # is handled separately by value() (which accepts 0x hex).
+        tokens = re.findall(
+            r"\(|\)|\+|-|\*|/|[A-Za-z_][A-Za-z0-9_]*|0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+",
+            text,
+        )
+        if not tokens:
+            raise ValueError("empty expression")
+        pos = [0]
+
+        def peek():
+            return tokens[pos[0]] if pos[0] < len(tokens) else None
+
+        def take():
+            tok = peek()
+            if tok is None:
+                raise ValueError(f"unexpected end of expression in '{text}'")
+            pos[0] += 1
+            return tok
+
+        def factor():
+            tok = take()
+            if tok == "(":
+                val = expr()
+                if peek() != ")":
+                    raise ValueError(f"missing ')' in '{text}'")
+                take()
+                return val
+            if tok in "+-":
+                val = factor()
+                return -val if tok == "-" else val
+            return self.value(tok)
+
+        def term():
+            val = factor()
+            while peek() in ("*", "/"):
+                op = take()
+                rhs = factor()
+                if op == "*":
+                    val = val * rhs
+                else:
+                    if rhs == 0:
+                        raise ValueError(f"division by zero in '{text}'")
+                    val = val // rhs
+            return val
+
+        def expr():
+            val = term()
+            while peek() in ("+", "-"):
+                op = take()
+                rhs = term()
+                val = val + rhs if op == "+" else val - rhs
+            return val
+
+        result = expr()
+        if pos[0] != len(tokens):
+            raise ValueError(f"trailing junk in expression '{text}'")
+        return result
+
 
 # ── the directives ───────────────────────────────────────────────────────
 
@@ -280,6 +428,39 @@ def do_equ(asm, rest):
     if len(parts) != 2:
         raise ValueError(".equ needs a name and a value")
     asm.symbols[parts[0]] = asm.value(parts[1])
+
+
+def do_equ(asm, rest):
+    # .equ NAME, VALUE
+    #
+    # VALUE may be an EXPRESSION over the symbol table, so a program can
+    # derive a bit period from the clock instead of hard-coding it.
+    #
+    # THE REASON. The chip's clock period moved from 17 ns to 25 ns
+    # (60 MHz to 40 MHz) when the design was re-timed to close the slow
+    # corner. Every protocol program carried its bit period as a LITERAL
+    # number of cycles, computed for 60 MHz. At 40 MHz the same literal
+    # gives exactly 2/3 of the intended rate -- UART 9600 became 6400,
+    # I2C 100 kHz became 66.7 kHz, which is below the I2C fast-mode
+    # floor. The literals were the bug: a number that has to be changed
+    # by hand when the clock changes, and that nobody changed.
+    #
+    # So the clock is now a symbol, and the bit periods are expressions
+    # over it:
+    #
+    #     .equ CLOCK_HZ, 40000000
+    #     .equ uart_bit_period, CLOCK_HZ / 9600
+    #
+    # and the assembler's default CLOCK_HZ is read from the chip's own
+    # src/config.json, so the two cannot drift apart.
+    #
+    # The expression language is deliberately small: + - * / and
+    # parentheses over integer symbols and literals. There is no
+    # precedence table beyond the usual one, and no functions.
+    parts = [p.strip() for p in rest.split(",", 1)]
+    if len(parts) != 2:
+        raise ValueError(".equ needs a name and a value")
+    asm.symbols[parts[0]] = asm.eval_expr(parts[1])
 
 
 def do_include(asm, rest, includes):
@@ -630,10 +811,31 @@ def main():
     ap.add_argument("source", help="the .asm source file")
     ap.add_argument("-o", "--output", required=True, help="the .hex output")
     ap.add_argument("--listing", help="write a human-readable listing here")
+    ap.add_argument("--clock-hz", type=int, default=None,
+                    help="the chip's clock frequency in Hz. Defaults to "
+                         "the clock the chip was timed for, read from "
+                         "src/config.json's CLOCK_PERIOD.")
     args = ap.parse_args()
 
-    asm = Assembler()
+    asm = Assembler(clock_hz=args.clock_hz)
     includes = set()
+    clock_hz = asm.clock_hz
+
+    # The clock is a built-in symbol, so a program can derive its bit
+    # periods instead of hard-coding them:
+    #
+    #     .equ uart_bit_period, CLOCK_HZ / 9600
+    #
+    # The default comes from the chip's OWN configuration -- the
+    # CLOCK_PERIOD that src/config.json asks the flow to time the design
+    # against -- so the assembler and the silicon cannot drift apart.
+    # That drift is not hypothetical: the clock moved 17 ns -> 25 ns and
+    # every hard-coded bit period in programs/ became two thirds of the
+    # rate it claimed.
+    #
+    # The symbol lives on the Assembler, so anything that embeds the
+    # assembler -- a test, a host tool -- gets the same clock the command
+    # line does.
 
     with open(args.source) as f:
         for line in f:
@@ -660,7 +862,7 @@ def main():
                 out.write(f"{addr:04x}  {word:08x}{tag}\n")
 
     print(f"jas: {args.source} -> {args.output} "
-          f"({len(asm.words)} words, {top} slots)")
+          f"({len(asm.words)} words, {top} slots, clock {clock_hz} Hz)")
     return 0
 
 

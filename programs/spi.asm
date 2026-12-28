@@ -12,7 +12,7 @@
 ;     TX2   CS_N   the chip select, active low
 ;
 ; Usage:
-;     .equ spi_bit_period, 60
+;     .equ spi_bit_period, CLOCK_HZ / 1000000
 ;     .include spi.asm
 ;     .org 0
 ;     set 0xA5              ; the byte to send
@@ -20,10 +20,15 @@
 ;
 ; The received byte ends up in the ISR, shifted in MSB first, so the
 ; host reads it back from the engine's ISR register.
+;
 ; The default timings. The host overrides them with its own
 ; .equ before the .include.
-.equ spi_bit_period, 60
-.equ spi_half_period, 30
+;
+; The bit period is DERIVED from CLOCK_HZ, which the assembler reads from
+; the chip's own src/config.json. At 40 MHz this is 40 cycles, which is
+; 1 MHz SPI.
+.equ spi_bit_period, CLOCK_HZ / 1000000
+.equ spi_half_period, spi_bit_period / 2
 
 
         .org 0

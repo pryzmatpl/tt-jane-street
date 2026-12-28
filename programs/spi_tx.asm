@@ -12,11 +12,14 @@
 ;   programs moves the wrong way -- this file uses POP.)
 ;
 ; THE BIT PERIOD is a number in the program:
-;   .equ spi_bit_period, 60     ; 1 MHz at 60 MHz
+;   .equ spi_bit_period, CLOCK_HZ / 1000000   ; 1 MHz
 ; Half a period between the data change and the sample edge.
+;
+; The period is DERIVED from CLOCK_HZ, which the assembler reads from
+; the chip's own src/config.json.
 
-.equ spi_bit_period, 60
-.equ spi_half_period, 30
+.equ spi_bit_period, CLOCK_HZ / 1000000
+.equ spi_half_period, spi_bit_period / 2
 
         .org 0
 

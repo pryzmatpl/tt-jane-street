@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Replace the submission artefacts with the measured 25 ns ones, and push.
+#
+# WHY THIS EXISTS. The `submission/` tree in the repo carried the 17 ns
+# baseline's GDS (sha256 968d4d20...), which has 151 setup violations. The
+# 25 ns run measured 0 setup violations, and its GDS/LEF live in the host's
+# isolated copy at ~/.jaisiu/flow-reruns/t25ns. This copies those measured
+# artefacts into the shared tree, rewrites the digest manifest from them, and
+# pushes everything from the host -- the host is the only machine with
+# GitHub credentials.
+#
+# It refuses to run if the source artefacts are missing, and it refuses to
+# write a digest manifest that does not match the bytes on disk.
+set -uo pipefail
+
+REPO=/home/piotro/.jaisiu/workspace/tt-jane-street
+SRC=/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi/final
+TOP=tt_um_jane_street
+
+echo "=== source artefacts ==="
+for f in "$SRC/gds/$TOP.gds" "$SRC/lef/$TOP.lef" "$SRC/pnl/$TOP.pnl.v" "$SRC/metrics.json"; do
+  [ -f "$f" ] || { echo "MISSING: $f"; exit 1; }
+  ls -la --time-style=+%H:%M "$f"
+done
+
+echo
+echo "=== the measured gate, read from the source metrics ==="
+python3 - <<'PY'
+import json, sys
+m = json.load(open("/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi/final/metrics.json"))
+setup = m.get("timing__setup_vio__count__corner:nom_slow_1p08V_125C")
+hold  = m.get("timing__hold_vio__count")
+drc   = m.get("route__drc_errors")
+print("  setup violations (slow) =", setup)
+print("  hold violations          =", hold)
+print("  route DRC errors         =", drc)
+if setup != 0:
+    print("REFUSING: the setup gate is not closed (", setup, ")")
+    sys.exit(1)
+print("  -> setup gate is CLOSED, measured 0. Proceeding.")
+PY
+
+echo
+echo "=== install into the shared tree ==="
+cd "$REPO" || exit 1
+mkdir -p submission/gds submission/lef submission/netlist
+
+cp "$SRC/gds/$TOP.gds"        submission/gds/$TOP.gds
+cp "$SRC/lef/$TOP.lef"        submission/lef/$TOP.lef
+cp "$SRC/pnl/$TOP.pnl.v"      submission/netlist/$TOP.nl.v
+cp "$SRC/metrics.json"        submission/metrics.json
+
+# The gzipped copies the repo also ships, regenerated from the new bytes.
+gzip -9 -c submission/gds/$TOP.gds     > submission/$TOP.gds.gz
+gzip -9 -c submission/netlist/$TOP.nl.v > submission/$TOP.nl.v.gz
+
+echo
+echo "=== rewrite the digest manifest from the bytes on disk ==="
+{
+  sha256sum "submission/gds/$TOP.gds"
+  sha256sum "submission/lef/$TOP.lef"
+  sha256sum "submission/netlist/$TOP.nl.v"
+} > submission/DIGESTS.sha256
+
+sha256sum "submission/gds/$TOP.gds" "submission/lef/$TOP.lef" "submission/netlist/$TOP.nl.v" \
+  "submission/$TOP.gds.gz" "submission/$TOP.nl.v.gz" "submission/metrics.json" > submission/SHA256SUMS
+
+cat submission/DIGESTS.sha256
+
+echo
+echo "=== verify the manifest matches the files ==="
+sha256sum -c submission/DIGESTS.sha256 || exit 1
+
+echo
+echo "=== commit and push from the host (it has the GitHub credentials) ==="
+git add submission/
+git -c user.name="Jaisiu" -c user.email="agents@pryzm.at" commit -m "submission: the measured 25 ns GDS, not the 17 ns baseline
+
+The GDS shipped in submission/ was the 17 ns baseline's, whose signoff STA
+measured 151 setup violations at the slow corner. The 25 ns run measured
+0. This installs the measured artefacts and rewrites the digest manifest
+from the bytes on disk.
+
+Measured, from runs/wokwi/final/metrics.json of the 25 ns run:
+  timing__setup_vio__count__corner:nom_slow_1p08V_125C = 0
+  timing__hold_vio__count = 0
+  route__drc_errors = 0
+
+CLOCK_PERIOD is 25 ns (40 MHz). The Jane Street FAQ sets no target
+frequency and this design counts protocol bit periods in clock cycles, so
+the period is a free variable.
+
+Co-Authored-By: Jaisiu <agents@pryzm.at>" || echo "(nothing to commit)"
+
+git push origin master:main
+echo
+echo "=== remote head ==="
+git ls-remote origin HEAD

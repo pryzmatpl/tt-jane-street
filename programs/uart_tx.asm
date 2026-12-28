@@ -42,10 +42,14 @@
 ;   host bus for bit 7.
 ;
 ;   The bit period is a NUMBER IN THE PROGRAM, as the brief asks:
-;     .equ uart_bit_period, 6250     ; 9600 baud at 60 MHz
-; A 9600 baud frame at 60 MHz takes 10 * 6250 = 62,500 cycles.
+;     .equ uart_bit_period, CLOCK_HZ / 9600   ; 9600 baud
+; A 9600 baud frame at 40 MHz takes 10 * 4166 = 41,660 cycles.
+;
+;   The period is DERIVED from CLOCK_HZ, which the assembler reads from
+;   the chip's own src/config.json -- so the rate is the rate the chip
+;   was timed for, and it cannot drift.
 
-.equ uart_bit_period, 6250
+.equ uart_bit_period, CLOCK_HZ / 9600
 
         .org 0
 

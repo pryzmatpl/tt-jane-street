@@ -69,6 +69,21 @@ jobs:
       #
       # The number is the same one the flow's gate reads:
       #   timing__setup_vio__count__corner:nom_slow_1p08V_125C
+      #
+      # THE FREQUENCY THRESHOLD IS DERIVED, NOT WRITTEN DOWN.
+      #
+      # It used to be the literal 58.8, which was 1000/17 -- the clock
+      # period the design was timed at WHEN THE THRESHOLD WAS WRITTEN.
+      # When the clock moved to 25 ns (40 MHz) to close the slow corner,
+      # the threshold stayed at 58.8 and the gate began failing a design
+      # that MET its own constraint: the measured fmax at 25 ns is
+      # 41.105 MHz, which is above the 40 MHz the design is timed for,
+      # and below the stale 58.8.
+      #
+      # So the threshold is computed from src/config.json's CLOCK_PERIOD,
+      # which is the same number the flow times the design against. There
+      # is now one clock period in the repository and the gate cannot
+      # disagree with it.
       - name: The slow corner has no setup violations
         if: always() && hashFiles('runs/wokwi/final/metrics.json') != ''
         shell: bash
@@ -76,9 +91,27 @@ jobs:
           set -uo pipefail
           M=runs/wokwi/final/metrics.json
           echo "=== the slow corner ==="
-          python3 - "$M" <<'PYEOF'
+          python3 - "$M" src/config.json <<'PYEOF'
           import json, sys
           m = json.load(open(sys.argv[1]))
+
+          # The constraint the design was timed against, read from the
+          # chip's own config. The "//"-prefixed keys are documentation.
+          config = json.load(open(sys.argv[2]))
+          period_ns = None
+          for key, value in config.items():
+              if key.startswith("//"):
+                  continue
+              if key == "CLOCK_PERIOD":
+                  period_ns = float(value)
+                  break
+          if period_ns is None:
+              print("  FAIL  src/config.json has no CLOCK_PERIOD")
+              sys.exit(1)
+          required_mhz = 1000.0 / period_ns
+          print(f"  the design is timed at {period_ns} ns "
+                f"= {required_mhz:.4f} MHz")
+
           def g(k):
               v = m.get(k, "MISSING")
               print(f"  {k} = {v}")
@@ -100,9 +133,13 @@ jobs:
           if isinstance(wns, (int, float)) and wns < 0:
               print(f"  FAIL  the worst setup slack is {wns} ns")
               bad = True
-          if isinstance(fmax, (int, float)) and fmax < 58.8:
-              print(f"  FAIL  fmax {fmax} MHz is under the 58.8 MHz constraint")
+          if isinstance(fmax, (int, float)) and fmax < required_mhz:
+              print(f"  FAIL  fmax {fmax} MHz is under the "
+                    f"{required_mhz:.4f} MHz constraint")
               bad = True
+          if not bad:
+              print(f"  PASS  the slow corner meets its "
+                    f"{required_mhz:.4f} MHz constraint")
           sys.exit(1 if bad else 0)
           PYEOF
 

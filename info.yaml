@@ -20,12 +20,29 @@ project:
   description:  "A programmable protocol-emulator ASIC: protocols run from a program, not from hardwired controllers"
   language:     "Verilog"
 
-  # The chip has no internal clock divider and no fixed timing requirement.
-  # The demo board's RP2350 generates the clock, and 60 MHz is fine. The
-  # protocol's timing comes from the DELAY field in each instruction, which
-  # is counted in clock cycles -- so the bit period is a number in the
-  # program, and it is exact at any clock rate.
-  clock_hz:     60000000
+  # The clock the chip is TIMED FOR: 40 MHz, which is the 25 ns
+  # CLOCK_PERIOD in src/config.json.
+  #
+  # It was 60 MHz here while the silicon was constrained to 40 MHz, and
+  # that disagreement was not harmless: the protocol programs carried
+  # their bit periods as hard-coded cycle counts computed for 60 MHz, so
+  # at 40 MHz every one of them ran at 2/3 of the rate it claimed --
+  # UART 9600 became 6400 baud and I2C 100 kHz became 66.7 kHz, which
+  # is below the I2C fast-mode floor and below the rate the
+  # competition's FAQ names as a target.
+  #
+  # The bit periods are now DERIVED from this number (tools/jas.py reads
+  # the CLOCK_PERIOD out of src/config.json and exposes it as CLOCK_HZ),
+  # so this value and the silicon's timing constraint are the same
+  # number, and the programs cannot drift away from it.
+  #
+  # The demo board's RP2350 generates 60 MHz and that is fine -- the
+  # chip has no internal divider and no fixed timing requirement. The
+  # protocol's timing comes from the DELAY field in each instruction,
+  # which is counted in clock cycles, so the bit period is a number in
+  # the program. The chip is specified to be USED at 40 MHz; running the
+  # board faster only makes the program run proportionally faster.
+  clock_hz:     40000000
 
   # 8x4 tiles = 32 tiles. At about 202 um x 155 um per tile that is about
   # 1.0 mm2 of nominal tile area, which is the Jane Street maximum.

@@ -19,13 +19,18 @@
 ; That is why the "drive high" in this program is really "stop driving"
 ; The default timings. The host overrides them with its own
 ; .equ before the .include.
-.equ i2c_bit_period, 600
+;
+; The bit period is DERIVED from CLOCK_HZ, which the assembler reads from
+; the chip's own src/config.json. At 40 MHz this is 400 cycles, which is
+; 100 kHz I2C -- the standard-mode rate, and the rate the competition's
+; FAQ names as a target.
+.equ i2c_bit_period, CLOCK_HZ / 100000
 
 : the side-set mask goes to zero for that pin and the line floats up
 ; through the external pull-up.
 ;
 ; Usage:
-;     .equ i2c_bit_period, 600
+;     .equ i2c_bit_period, CLOCK_HZ / 100000
 ;     .include i2c.asm
 ;     .org 0
 ;     set 0xA0              ; the device address

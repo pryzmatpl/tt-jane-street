@@ -6,10 +6,20 @@
 ; approximate in time.
 ;
 ; The UART bit period is the clock period divided by the baud rate. At
-; 60 MHz and 9600 baud that is 6250 cycles per bit.
+; the chip's 40 MHz and 9600 baud that is 4166 cycles per bit.
+;
+; The bit period is DERIVED from CLOCK_HZ, not written down. CLOCK_HZ is
+; a built-in assembler symbol, and its default is read from the chip's
+; own src/config.json -- the CLOCK_PERIOD the flow times the design
+; against. So the rate a program asks for is the rate it gets, and the
+; two numbers cannot drift apart.
+;
+; (They DID drift. The clock moved from 17 ns to 25 ns to close the
+; slow corner, and the old literal 6250 was left behind: 6250 cycles at
+; 40 MHz is 156.25 us, which is 6400 baud, not 9600.)
 ;
 ; Usage:
-;     .equ uart_bit_period, 6250
+;     .equ uart_bit_period, CLOCK_HZ / 9600
 ;     .include uart.asm
 ;     .org 0
 ;     set 0x55
@@ -24,8 +34,8 @@
 ; side-set word automatically.
 ; The default bit periods. The host overrides them with its own
 ; .equ before the .include, so a program can pick any baud rate.
-.equ uart_bit_period, 6250
-.equ uart_half_bit, 3125
+.equ uart_bit_period, CLOCK_HZ / 9600
+.equ uart_half_bit, uart_bit_period / 2
 
 
         .org 0
