@@ -26,6 +26,11 @@ def main() -> int:
     mpath = sys.argv[1]
     rpath = sys.argv[2] if len(sys.argv) > 2 else None
     sdc = sys.argv[3] if len(sys.argv) > 3 else None
+    # Optional 4th argument: the run's START timestamp, as an ISO-8601
+    # UTC string. The metrics file's mtime is the run's COMPLETION time;
+    # the start time lives only in the doc, so it is passed in rather
+    # than lost when this script rewrites the table block.
+    run_start = sys.argv[4] if len(sys.argv) > 4 else None
 
     if not os.path.exists(mpath):
         print(f"REFUSING: metrics file not found: {mpath}")
@@ -88,6 +93,8 @@ def main() -> int:
     rows.append(("worst IR drop", "ir__drop__worst", g("ir__drop__worst")))
     rows.append(("clock period (resolved.json)", "CLOCK_PERIOD",
                  str(res.get("CLOCK_PERIOD", "<ABSENT>"))))
+    if run_start:
+        rows.append(("run start (UTC)", "run start", run_start))
 
     # Timestamps: the metrics file's own mtime is the run's completion time.
     import datetime

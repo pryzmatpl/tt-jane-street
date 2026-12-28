@@ -18,6 +18,12 @@ REPO=/home/node/.jaisiu/workspace/tt-jane-street
 OUT25="$REPO/runs/t25ns_25ns"
 OUT30="$REPO/runs/t30ns_30ns"
 
+# The run START timestamps, in UTC. The metrics file's mtime is the
+# run's COMPLETION time, and the flow writes no start time of its own,
+# so the start is recorded here from the launcher.
+RUN_START_25="2026-12-28 09:55 UTC"
+RUN_START_30=""
+
 SSH="ssh -F /dev/null -i /home/node/.ssh/jaisiu_host_ed25519
   -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
   -o UserKnownHostsFile=/home/node/.ssh/known_hosts -o BatchMode=yes
@@ -60,7 +66,8 @@ ls -la "$OUT25"
 
 say "=== STEP 3: fill the 25 ns table ==="
 cd "$REPO" && python3 tools/fill_25ns_table.py \
-  "$OUT25/metrics.json" "$OUT25/resolved.json" "$OUT25/tt_um_jane_street.sdc"
+  "$OUT25/metrics.json" "$OUT25/resolved.json" "$OUT25/tt_um_jane_street.sdc" \
+  "$RUN_START_25"
 
 COUNT25=$(verdict_of "$OUT25/metrics.json")
 say "25 ns measured setup_vio (slow corner) = $COUNT25"
@@ -74,6 +81,7 @@ fi
 say "=== STEP 4: setup_vio = $COUNT25 (> 0) -- the 30 ns contingency IS required ==="
 
 say "=== STEP 5: launch the 30 ns run on the host ==="
+RUN_START_30="$(date -u +"%Y-%m-%d %H:%M UTC")"
 $SSH "bash -lc 'cd \$HOME/.jaisiu/flow-reruns && nohup bash \$HOME/.jaisiu/flow-reruns/launch-t30ns.sh > \$HOME/.jaisiu/flow-reruns/t30ns-run.log 2>&1 & echo LAUNCHED pid=\$!'" \
   || { say "LAUNCH_30_FAILED"; exit 1; }
 sleep 30
@@ -88,7 +96,8 @@ ls -la "$OUT30"
 
 say "=== STEP 8: fill the 30 ns table ==="
 cd "$REPO" && python3 tools/fill_t30ns_table.py \
-  "$OUT30/metrics.json" "$OUT30/resolved.json" "$OUT30/tt_um_jane_street.sdc"
+  "$OUT30/metrics.json" "$OUT30/resolved.json" "$OUT30/tt_um_jane_street.sdc" \
+  "$RUN_START_30"
 
 COUNT30=$(verdict_of "$OUT30/metrics.json")
 say "30 ns measured setup_vio (slow corner) = $COUNT30"
