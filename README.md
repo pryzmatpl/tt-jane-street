@@ -399,6 +399,35 @@ The examples are in [programs/](programs/):
 | [spi.asm](programs/spi.asm) | an SPI master, mode 0 |
 | [i2c.asm](programs/i2c.asm) | an I2C master, 100 kHz |
 
+### The ten example protocols
+
+Each of these is **proven by decoding the wire**: a receiver written
+from the protocol specification reads the bytes back, so a program that
+shifts the wrong way cannot pass. The rules the programs follow, and
+the limits they run into, are in
+[ENGINE-CAPABILITIES.md](docs/ENGINE-CAPABILITIES.md).
+
+| Program | Protocol | What makes it interesting |
+|---|---|---|
+| [uart_tx.asm](programs/uart_tx.asm) | UART 8N1 | the OUT/POP shift arithmetic; LSB first |
+| [spi_pair.asm](programs/spi_pair.asm) | SPI mode 0 | **two engines** -- one drives the data, one the clock |
+| [i2c_pair.asm](programs/i2c_pair.asm) | I2C 100 kHz | **two engines**, and an open-drain bus |
+| [onewire.asm](programs/onewire.asm) | one-wire 16 kbit/s | clockless; the slave's response is timed |
+| [modbus.asm](programs/modbus.asm) | Modbus RTU | framed, with a 3.5-character gap |
+| [can.asm](programs/can.asm) | CAN 500 kbit/s | the protocol *is* the physics |
+| [lin.asm](programs/lin.asm) | LIN 19200 baud | **the host supplies the clock** |
+| [jtag.asm](programs/jtag.asm) | JTAG boundary scan | the registered side-set |
+| [manchester.asm](programs/manchester.asm) | Manchester biphase | the clock *is* the data |
+| [pwm.asm](programs/pwm.asm) | PWM | a number in a duty cycle |
+
+```
+$ python3 test/test_protocols.py
+18/18 passed
+
+$ python3 test/test_protocol_examples.py
+24/24 passed
+```
+
 ## Building and testing
 
 ```
