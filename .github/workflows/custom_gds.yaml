@@ -1,0 +1,355 @@
+# The SUBMISSION path: a GDS that was hardened LOCALLY, published for
+# precheck, gate-level simulation and the 3D viewer.
+#
+# WHY THIS FILE EXISTS
+#
+# The `gds` job in .github/workflows/gds.yaml runs the whole Tiny Tapeout
+# flow in GitHub Actions. It takes 5.11 hours (measured: a 137.9-minute
+# detailed-routing step alone), and GitHub-hosted runners have a HARD
+# 6-hour job cap. So the job is TERMINATED at the wall, and it says
+# nothing about the design:
+#
+#   run 52170570753   gds -> cancelled   at 6h 0m 17s
+#   run 48351937031   gds -> cancelled   at 6h 0m 18s
+#
+# And because `precheck`, `gl_test` and `viewer` all had `needs: gds`,
+# the cancellation SKIPPED all three. The precheck has therefore never
+# run on this repository, and the competition's bar is "a link to a public
+# repository with their RTL, tests and a passing GDS and precheck".
+#
+# The Jane Street FAQ names the way out (verbatim, re-read 2026-12-28):
+#
+#   "Can I use my own GDS flow?
+#    Please stick to the Tiny Tapeout flow, since that's how the winning
+#    designs get onto the shuttle. If your design is big enough to hit
+#    GitHub Actions' 6-hour limit, you can run the flow locally and
+#    submit using Tiny Tapeout's custom GDS action instead. Use the
+#    latest ttihp27a release of the action. It still needs to pass
+#    precheck. The analog template shows how it's set up."
+#
+# So: the flow runs on the host (tools/run_flow_on_host.sh), the GDS is
+# committed here, and this workflow publishes it through the custom-GDS
+# action and runs the three checks that the cancelled job skipped.
+#
+# THE `needs:` EDGE IS THE WHOLE FIX
+#
+# The official TinyTapeout/ttihp-analog-template (which the FAQ points
+# at) has its `precheck`/`viewer` jobs say `needs: gds` -- where `gds` is
+# the JOB THAT RUNS custom_gds, not a flow job. The dependency is
+# satisfied by a job that finishes in minutes instead of one that is
+# killed at the 6-hour wall.
+#
+# Here the flow job already owns the name `gds`, so the producer is
+# named `custom_gds` and the three dependent jobs say `needs: custom_gds`.
+# The `gds` job is left alone: it is the evidence-producing run, it still
+# reports `cancelled` honestly, and tools/check_tools_ref.py reads its
+# tools-repo/tools-ref out of it.
+#
+# THE PIN
+#
+# `custom_gds@715292c32fb10dbb8efe8e4378e66828e6977c05` -- a COMMIT SHA,
+# not a tag, because a tag can be moved (tools/check_pinned_actions.py
+# exists for exactly that reason; the `ttihp27a` tag was moved on
+# 2026-12-23 and silently changed the toolchain under this repository).
+#
+# It is the commit the FAQ's "latest ttihp27a release" names: the
+# `custom_gds`, `precheck`, `gl_test` and `viewer` action.yml files are
+# BYTE-IDENTICAL between tag `ttihp27a` and this SHA (measured with
+# diff). So pinning the SHA satisfies the FAQ and the repository's own
+# SHA discipline at the same time.
+#
+# It is NOT `tt05`. The plan asked for `custom_gds@tt05`, and measured
+# against the real action definitions that pin cannot work here:
+#   * the `tt05` tag is from 2023-11-01, three years before this repo;
+#   * `tt05` publishes an artifact named `GDS`, while `precheck`
+#     downloads `tt_submission` -- so `precheck` would download nothing;
+#   * `tt05` has no `precheck/` directory at all (404), and writes no
+#     `pdk.json`, which `precheck` reads with `jq -r '.PDK'`;
+#   * the repository's own guard rejects the tag:
+#       tools/check_pinned_actions.py -> exit 1 ("not a commit SHA").
+# See docs/custom-gds-submission.md for the full measurement.
+
+name: custom_gds
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  # -- the producer ------------------------------------------------------
+  #
+  # Publishes the locally-hardened GDS as the `tt_submission` artifact
+  # that `precheck`, `gl_test` and `viewer` all download. It runs in
+  # MINUTES, not hours: there is no flow to run, because the flow ran on
+  # the host.
+  custom_gds:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      # The GDS is NOT in git -- `.gitignore:17` ignores `runs/` and
+      # `.gitignore:19` ignores `*.gds` -- because it is a 59 MB build
+      # output that changes on every rebuild. So it is published as a
+      # compressed blob under submission/, with the digests recorded
+      # beside it. The decompressed bytes are the flow's own output, byte
+      # for byte:
+      #
+      #   gds  968d4d20b015b44f810b546eb9c9a6df264ae2458d6cb6bfabe853286ccac217
+      #   lef  2c7febb33697ab7c89980e6a41fbe4762606a04113cdfee872e4e51bc9a9e278
+      #   nl   537365f7f418d32e5c55b8ef1dfbab014ae4897c50e1941d86de1ab733c51800
+      #
+      # and submission/SHA256SUMS pins the compressed blobs themselves.
+      - name: The GDS, the LEF and the gate-level netlist
+        run: |
+          set -euo pipefail
+          mkdir -p submission/gds submission/lef submission/netlist
+          gunzip -c submission/tt_um_jane_street.gds.gz > submission/gds/tt_um_jane_street.gds
+          gunzip -c submission/tt_um_jane_street.nl.v.gz > submission/netlist/tt_um_jane_street.nl.v
+          cp submission/tt_um_jane_street.lef submission/lef/tt_um_jane_street.lef
+
+          # The digests are checked, not trusted. A mismatch means the
+          # committed blob is not the artefact the digests name, and the
+          # precheck would be checking something unidentified.
+          #
+          # SHA256SUMS names the COMMITTED blobs; DIGESTS.sha256 names
+          # the DECOMPRESSED artefacts, which are the flow's own
+          # outputs, and whose paths are repo-root-relative.
+          echo "=== the committed blobs ==="
+          ( cd submission && sha256sum -c SHA256SUMS )
+          echo
+          echo "=== the decompressed artefacts, against the flow's own digests ==="
+          sha256sum -c submission/DIGESTS.sha256
+
+      # `top_module` is READ from info.yaml, not hard-coded, so the
+      # action can never name a cell the precheck will reject. The
+      # precheck compares the GDS's top cell against
+      # `info.yaml:project.top_module` (precheck.py:551:
+      # `assert top_module == os.path.basename(gds_stem)`), so a
+      # disagreement is a hard failure there -- but it is a failure AFTER
+      # a 59 MB upload, and it is avoidable.
+      #
+      # `sed` rather than `yq`: the official template uses `yq`, but this
+      # repository has no yq dependency, and info.yaml quotes the value
+      # (`top_module:  "tt_um_jane_street"`), so the sed has to strip the
+      # quotes.
+      - name: Read the top module name
+        id: top_module
+        run: |
+          set -euo pipefail
+          TOP="$(sed -n 's/^[[:space:]]*top_module:[[:space:]]*"\{0,1\}\([^"#]*\)"\{0,1\}[[:space:]]*$/\1/p' info.yaml)"
+          if [ -z "$TOP" ]; then
+            echo "FAIL  could not read project.top_module from info.yaml" >&2
+            exit 1
+          fi
+          echo "top_module = $TOP"
+          echo "TOP_MODULE=$TOP" | tee -a "$GITHUB_OUTPUT"
+
+      # The action is the submission mechanism. It copies the GDS, the
+      # LEF and the netlist into `tt_submission/`, writes the
+      # `pdk.json` and `commit_id.json` that the precheck reads, renders
+      # the PNG preview and publishes the `tt_submission` artifact that
+      # the three dependent jobs download.
+      #
+      # `verilog_path` is the **nl** netlist, not the pnl one:
+      # tt-support-tools@18d8371's tech.py:172 sets
+      # `IHPG2Tech.netlist_type = "nl"`, and `IHPCmos5lTech` (line 225)
+      # does not override it -- so `tt_tool.py --create-tt-submission`
+      # copies `final/nl/<top>.nl.v`, and this must match, because the
+      # gl_test job simulates that file against the standard-cell models.
+      #
+      # `tools-ref` is the SAME SHA every other job in this repository
+      # uses. tools/check_pinned_actions.py collects every tools-ref
+      # across .github/workflows/ and FAILS if they disagree, because
+      # the precheck's RULES come from that checkout.
+      - name: Publish the GDS for the precheck
+        uses: TinyTapeout/tt-gds-action/custom_gds@715292c32fb10dbb8efe8e4378e66828e6977c05
+        with:
+          pdk: ihp-sg13cmos5l
+          top_module: ${{ steps.top_module.outputs.TOP_MODULE }}
+          gds_path: submission/gds/tt_um_jane_street.gds
+          lef_path: submission/lef/tt_um_jane_street.lef
+          verilog_path: submission/netlist/tt_um_jane_street.nl.v
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
+
+  # -- the precheck -----------------------------------------------------
+  #
+  # THE SUBMISSION GATE. The competition asks for "a passing GDS and
+  # precheck", and this job has never run: it was skipped every time
+  # because `needs: gds` pointed at the flow job that the 6-hour wall
+  # killed.
+  #
+  # No patch is needed. `precheck@715292c` reads `pdk.json` for the PDK
+  # only (`jq -r '.PDK' pdk.json`) and derives the PDK_VERSION itself
+  # from a table keyed on that PDK -- so the two-field `pdk.json` that
+  # `custom_gds` writes is enough for it. (It is NOT enough for
+  # `gl_test`, which also reads PDK_SOURCE and PDK_VERSION -- see
+  # below.)
+  precheck:
+    needs: custom_gds
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Run Tiny Tapeout Precheck
+        uses: TinyTapeout/tt-gds-action/precheck@715292c32fb10dbb8efe8e4378e66828e6977c05
+        with:
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'
+
+  # -- the gate-level test ----------------------------------------------
+  #
+  # The competition "strongly recommend[s] gate-level simulation to
+  # catch design (and occasionally tool) errors", and this is the
+  # simulation.
+  #
+  # WHY THIS JOB DOES NOT CALL THE `gl_test` ACTION
+  #
+  # `gl_test@715292c` reads THREE keys out of `tt_submission/pdk.json`:
+  #
+  #     PDK=$(jq -r '.PDK' pdk.json)
+  #     PDK_SOURCE=$(jq -r '.PDK_SOURCE' pdk.json)
+  #     PDK_VERSION=$(jq -r '.PDK_VERSION' pdk.json)
+  #
+  # but `custom_gds` writes only the first one:
+  #
+  #     jq -n --arg pdk "${{ inputs.pdk }}" '{PDK: $pdk}' > tt_submission/pdk.json
+  #
+  # `jq -r` on a missing key prints the literal string `null`, so the
+  # action would hand `pdk_version: "null"` to ciel-action and the PDK
+  # install would fail. The patch cannot be positioned around the
+  # action: the action DOWNLOADS the artifact and installs the PDK
+  # INSIDE itself, so an outside patch is either too early (nothing
+  # downloaded yet) or too late (the install already ran). A patch
+  # before the action is CLOBBERED by the action's own re-download.
+  #
+  # So this job does what the action does, with the PDK install made
+  # EXPLICIT and version-pinned -- the same `ciel-action` pin and the
+  # same PDK version that .github/workflows/test.yaml already installs:
+  #
+  #     PDK_SOURCE   = IHP-Open-PDK
+  #     PDK_VERSION  = e73adb4045731ddec21634146d536380057f6a26
+  #
+  # e73adb4045731ddec21634146d536380057f6a26 is not a free parameter. It
+  # is the SHA the host's PDK tree carries
+  # (.../ciel/ihp-sg13/versions/e73adb40.../ihp-sg13cmos5l/SOURCES ->
+  # `IHP-Open-PDK e73adb4045731ddec21634146d536380057f6a26`), it is the
+  # SHA `precheck@715292c` hardcodes for this PDK, and it is the SHA
+  # `test.yaml` installs. One version, everywhere.
+  #
+  # The test itself is the repository's OWN contract, documented at
+  # test/Makefile:29-35 as exactly what the CI gl_test job runs:
+  #
+  #     cp tt_submission/*.v test/gate_level_netlist.v
+  #     cd test
+  #     make clean
+  #     GATES=yes make
+  #
+  # `GATES=yes` links the GATE-LEVEL netlist instead of the RTL and
+  # runs the SAME testbench against it, which is the point: a
+  # gate-level run that checks a different property than the RTL run
+  # says nothing about the RTL.
+  gl_test:
+    needs: custom_gds
+    runs-on: ubuntu-26.04
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Download the submission artefact
+        uses: actions/download-artifact@v8
+        with:
+          name: tt_submission
+
+      # The patch the `gl_test` action cannot accept, applied here where
+      # it can be positioned correctly: after the download, before the
+      # PDK install. `pdk.json` then carries the same three keys the
+      # normal flow's `write_pdk_json` writes
+      # (tt-support-tools/librelane_utils.py:42-53).
+      - name: Complete pdk.json
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg pdk "ihp-sg13cmos5l" \
+            --arg pdk_source "IHP-Open-PDK" \
+            --arg pdk_version "e73adb4045731ddec21634146d536380057f6a26" \
+            '{PDK: $pdk, PDK_SOURCE: $pdk_source, PDK_VERSION: $pdk_version}' \
+            > tt_submission/pdk.json
+          echo "=== pdk.json ==="
+          cat tt_submission/pdk.json
+
+      - name: Install the IHP sg13cmos5l PDK
+        uses: TinyTapeout/ciel-action@7ac3e42cf2e1a080f1fc6d7b56d732a2ad17d9f6
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: 'e73adb4045731ddec21634146d536380057f6a26'
+          pdk_root: /home/runner/pdk
+
+      - name: Install iverilog
+        shell: bash
+        run: |
+          wget https://github.com/TinyTapeout/iverilog/releases/download/v13.0/iverilog_13.0-1_amd64.deb
+          sudo apt-get update -y
+          sudo apt-get install -y ./iverilog_13.0-1_amd64.deb
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        run: pip install -r test/requirements.txt
+
+      - name: Run the gate-level tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp tt_submission/*.v test/gate_level_netlist.v
+          cd test
+          rm -f tb.vcd tb.fst results.xml
+          make clean
+          GATES=yes make
+
+          # `make` returns success even if the tests fail, so the
+          # results are checked -- the same check the repository's own
+          # test/check_results.py makes, and the same one the upstream
+          # action makes.
+          python3 ../test/check_results.py results.xml
+
+      - name: Test Summary
+        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5
+        with:
+          paths: "test/results.xml"
+        if: always()
+
+      - name: upload waveform and test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gatelevel-test-results
+          path: |
+            test/tb.fst
+            test/results.xml
+            test/output/*
+
+  # -- the 3D viewer ----------------------------------------------------
+  #
+  # Needs the `gds_render` PNG that `custom_gds` produces. The Pages
+  # site is enabled on this repository (build_type: workflow), so the
+  # deploy can succeed where it previously could not.
+  viewer:
+    needs: custom_gds
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write # to deploy to Pages
+      id-token: write # to verify the deployment originates from an appropriate source
+    steps:
+      - uses: TinyTapeout/tt-gds-action/viewer@715292c32fb10dbb8efe8e4378e66828e6977c05
+        with:
+          tools-repo: 'TinyTapeout/tt-support-tools'
+          tools-ref: '18d837117bb87eb958fb0bd8702b498aed1652f7'

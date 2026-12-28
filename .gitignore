@@ -71,3 +71,23 @@ tools/verify_gpu_router_image.sh
 # test directory. It is 5 MB of run output, and it changes with every
 # build.
 test/gate_level_netlist.v
+
+# The submission artefacts.
+#
+# The GDS is a 59 MB build output, and the rules above ignore `runs/`
+# (line 17), `*.gds` (line 19) and `*.gds.gz` (line 20), because the
+# layout changes on every rebuild. But the CI's custom-GDS job runs in
+# a FRESHLY CHECKED-OUT workspace, so it cannot see a file that exists
+# only on the host.
+#
+# So the artefacts the submission path needs are committed here,
+# COMPRESSED: 8.4 MB for the GDS and 871 kB for the netlist, against
+# 59 MB and 7.9 MB raw. The digests are recorded in
+# submission/SHA256SUMS and submission/DIGESTS.sha256, and the CI job
+# checks them before it publishes anything.
+#
+# Git cannot re-include a file whose parent directory is excluded, so
+# the directory itself is un-ignored first, and then the two rules
+# that would catch the GDS blob are negated.
+!submission/
+!submission/*.gds.gz
