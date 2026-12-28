@@ -379,14 +379,28 @@ class Assembler:
         raise ValueError(f"undefined label '{name}'")
 
     def value(self, tok):
-        """A numeric token: a literal, or a named constant."""
+        """A numeric token: a literal, or a named constant.
+
+        An EXPRESSION is also accepted, because a program's numbers
+        have to be derivable from each other and not only from .equ.
+        The delay argument is the case that matters: a program that
+        wants "the rest of the period" has to be able to say
+        "delay pwm_period - pwm_high" and not have to define a third
+        constant to hold it.
+
+        (The expression evaluator is used only when the token is not a
+        plain symbol or literal, so the common path is unchanged.)
+        """
         tok = tok.strip()
         if tok in self.symbols:
             return self.symbols[tok]
         try:
             return int(tok, 0)
         except ValueError:
-            raise ValueError(f"unknown symbol '{tok}'")
+            pass
+        if any(op in tok for op in "+-*/"):
+            return self.eval_expr(tok)
+        raise ValueError(f"unknown symbol '{tok}'")
 
     # ── the expression evaluator ────────────────────────────────────────
     #
