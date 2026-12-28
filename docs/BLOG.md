@@ -342,8 +342,25 @@ The full transcript is committed, verbatim, with its provenance:
 It names the one thing it does not cover: the host ran the precheck with
 the *vendored* tools commit (`86656d9`), while the CI pins a newer one
 (`18d8371`) whose check list differs for this PDK. Neither list is a
-superset of the other, so the authoritative verdict is the CI's, and
-that run is recorded separately when it lands.
+superset of the other, so the authoritative verdict is the CI's.
+
+**And the CI's has landed: the `precheck` job is `success`** (CI run
+`52328241456`, 15:57:09 → 16:49:24, 52 minutes). That run is now **four
+for four**:
+
+| job | result |
+|---|---|
+| `custom_gds` | **success** |
+| `gl_test` | **success** — 5/5 cocotb PASS |
+| `viewer` | **success** |
+| `precheck` | **success** |
+
+So the precheck has been run **twice, independently, by two different
+examiners** — the host's container and the CI's action — with two
+different tools commits and two different check lists for this PDK, and
+**both pass, on the shipped artefact**. The DRC runset took 64 minutes
+on its own in the host run — it derives connectivity over the whole
+59 MB GDS — and reported zero items.
 
 ### The lesson
 
