@@ -636,3 +636,48 @@ turnaround will be visible while the run can still be replaced.
 
 router2's iterations are slow — about two minutes each — so this takes
 a while to answer.
+
+## 19. magic-drc takes over an hour, and it has always passed
+
+Two previous runs of the same step, both with `runtime.txt`:
+
+```
+runs/wokwi-prev/66-magic-drc/runtime.txt  ->  01:17:37.871
+runs/wokwi/66-magic-drc/runtime.txt      ->  01:26:28.737
+```
+
+So step 66 takes **one hour and a quarter**, and the rebuilt run's
+26 minutes is about a fifth of the way through. It is not slow — it is
+the normal cost of a magic DRC on a 1.2 mm² die with ~600 000 cell
+uses.
+
+Both previous runs also passed:
+
+```
+[INFO] COUNT: 0
+[INFO] DRC Checking DONE
+```
+
+and the marker database has an empty `<items>` list. So the expectation
+for this run is **0 violations**, and the number that will prove it is
+the `COUNT:` line in `reports/drc.magic.rpt`.
+
+The smaller design in the repo, `runs/tt-ucie-flit/runs/tt-flit-50mhz/59-magic-drc`,
+took **2.784 seconds** — which is how a 26-minute silence looks when
+the only other magic-drc you have measured is 4 orders of magnitude
+smaller. Size is the difference.
+
+## 20. router2's iterations are slow, and the trajectory develops slowly
+
+route9's router produced iter=1 at 19:42 and was still on iter=1 at
+19:49 — roughly **six minutes per iteration**. route8's log showed the
+same: iter 8 at 19:22 after the router started at 19:16.
+
+That matters for how the divergence test is read. The tick's
+three-consecutive-rises rule needs three iterations, so it fires after
+about **20 minutes** of a divergence — which is still well inside
+route5's window (it diverged from iter 34 onward, over more than an
+hour), and it fires long before nextpnr's 100-iteration ceiling.
+
+route9's router is computing, not hung: 7 CPU-seconds gained over an
+8-second window, one thread at 94 % of a core.
