@@ -161,20 +161,46 @@ if [ -n "$_fpga_log" ]; then
   #
   # router2 can converge and then DIVERGE: route5 reached overused 1392
   # at iter 34 and rose monotonically to 12930 by iter 99, where
-  # nextpnr's 100-iteration ceiling ended it with no .fasm written.  The
-  # symptom is simple -- the overused count RISING for several
-  # consecutive iterations.
+  # nextpnr's 100-iteration ceiling ended it with no .fasm written.
   #
-  # So: take the last 8 overused values, and if the last 3 are each
-  # larger than the one before, the router is diverging.  That is worth
-  # reporting while there is still time to act, because the run that
-  # diverges ends with nothing.
+  # The rule used to be "the last 3 overused values each rise".  MEASURED
+  # 2026-12-30 on route9: router2's overused count OSCILLATES at the
+  # converged level -- 1508 1508 1498 1536 1533 1551 1576 1624 over eight
+  # iterations, i.e. +/-8 % around ~1550 -- so two consecutive rises are
+  # NOISE, and the old rule reported DIVERGING=YES on a HEALTHY route
+  # and would have killed 2 h 40 min of good work.
+  #
+  # route5's actual signature was not a wiggle but a RUNAWAY: it rose
+  # from 1392 to 12930, a factor of 9.3, and it never came back down.
+  # So the rule now asks the question route5's death actually poses:
+  # has the overused count EXPLODED relative to the best value it
+  # reached, and is it still climbing?
+  #
+  # Both conditions must hold:
+  #   1. the last value is at least 2x the best (minimum) value in the
+  #      window -- route9's 1624 against its minimum of 1498 is 1.08x,
+  #      route5's 12930 against its minimum of 1392 is 9.3x; and
+  #   2. the last 3 values are each larger than the one before.
+  #
+  # A route that oscillates around its converged level satisfies (1)
+  # never; a route that really diverges satisfies both.
   _ov=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | cut -d= -f2 | tail -8 | tr '\n' ' ')
   _div="no"
+  # The minimum of the window, computed WITHOUT a nested command
+  # substitution: the default shell here is dash, and a command
+  # substitution inside one, with a pipeline inside it, is a syntax
+  # error there.
+  _best=$(echo "$_ov" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -n | head -1)
   _last3=$(echo "$_ov" | tr ' ' '\n' | tail -3 | tr '\n' ' ')
   set -- $_last3
-  if [ $# -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ]; then
-    if [ "$2" -gt "$1" ] && [ "$3" -gt "$2" ]; then _div="YES"; fi
+  if [ $# -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ -n "$_best" ]; then
+    if [ "$_best" -gt 0 ]; then
+      # integer ratio: last * 100 / best  >=  200  means "at least 2x"
+      _ratio=$(( $3 * 100 / _best ))
+      if [ "$2" -gt "$1" ] && [ "$3" -gt "$2" ] && [ "$_ratio" -ge 200 ]; then
+        _div="YES (overused $_best -> $3, ${_ratio}%)"
+      fi
+    fi
   elif [ -z "$_ov" ]; then
     # No router iterations yet -- the placer is still running.  That is
     # not a divergence; it is the start.
