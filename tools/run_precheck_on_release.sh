@@ -74,7 +74,36 @@ if [ -z "$IMAGE" ]; then
 fi
 echo "precheck image: $IMAGE"
 
+# THE STAGING WIPE MUST NOT RUN UNDER A LIVE PRECHECK.
+#
+# The guard further down (KEEP_RUNNING) stops `docker rm -f
+# precheck-js-run` from killing a deck that is already running on the
+# closure GDS -- but the staging it was written to protect came FIRST.
+# `rm -rf "$STAGE"` and `rm -rf "$PDK_STAGE"` delete the two directories
+# the running container has bind-mounted at /work and /pdk, so a rebuild
+# chain that re-ran this script while the deck was mid-flight removed the
+# GDS the deck was reading and the PDK tree it was about to read.  The
+# deck then failed on missing input, and the transcript it was supposed
+# to produce never appeared -- which is exactly the `precheck:
+# inconclusive` the closure gate is stuck on.
+#
+# So the digest guard is computed BEFORE the staging, and the staging is
+# skipped entirely when a precheck is already running on the same GDS
+# digest.  That running deck IS the evidence the gate is waiting for.
+PRECHECK_DIGEST="$(sha256sum "$REL/gds/$TOP.gds" 2>/dev/null | cut -d' ' -f1)"
+RUNNING_DIGEST=""
+if docker ps --filter name=precheck-js-run -q 2>/dev/null | grep -q .; then
+  RUNNING_DIGEST="$(docker exec precheck-js-run sha256sum /work/gds/$TOP.gds 2>/dev/null | cut -d' ' -f1)"
+fi
+KEEP_RUNNING=0
+if [ -n "$RUNNING_DIGEST" ] && [ "$RUNNING_DIGEST" = "$PRECHECK_DIGEST" ]; then
+  KEEP_RUNNING=1
+  echo "  -> a precheck is ALREADY RUNNING on the same GDS digest ($PRECHECK_DIGEST)"
+  echo "  -> STAGING IS SKIPPED: its bind mounts (/work, /pdk) are LIVE."
+fi
+
 echo "=== staging the design ==="
+if [ "$KEEP_RUNNING" -eq 0 ]; then
 rm -rf "$STAGE"
 mkdir -p "$STAGE/gds" "$STAGE/lef" "$STAGE/def"
 cp "$REL/gds/tt_um_jane_street.gds" "$STAGE/gds/"
