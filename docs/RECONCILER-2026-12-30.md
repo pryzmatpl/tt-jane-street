@@ -484,3 +484,52 @@ XOR items       : 0
 Two independent writers of the same layout agree on every one of the 19
 layers, to the polygon. A layout that only one tool can write is a
 layout with a tool-dependent shape; this one does not have that.
+
+## 15. Why every FPGA route died: router2 diverges, and the option that stops it
+
+route8 converged to **overused 6895 at iter 7** and then rose for three
+iterations straight. That is the same shape as route5, which is the run
+that died. route5's full trajectory:
+
+```
+iter=1  overused=30107     iter=31 overused=1530
+iter=7  overused=13931     iter=37 overused=1483
+iter=13 overused=4526      iter=43 overused=1773   <- the minimum was 1392, at iter 34
+iter=19 overused=2305      iter=55 overused=2818
+iter=25 overused=1747      iter=79 overused=6758
+                           iter=97 overused=12723
+```
+
+route5 reached its minimum of **1392 at iter 34** and then **diverged
+monotonically** to 12,930 at iter 99 — where nextpnr's 100-iteration
+limit ended it, with no `.fasm` written. So the router was converging,
+turned around, and ran to the iteration ceiling. The `.fasm` never
+appeared because the router never finished.
+
+`nextpnr-xilinx --help` says it outright:
+
+```
+--router2-cong-mult arg   how much the present-congestion weight grows
+                           per router iteration (default 2.0; smaller
+                           converges more slowly but STOPS LARGE DESIGNS
+                           DIVERGING)
+```
+
+**route8 ran on the default 2.0.** route5 used `--router2-cong-mult
+0.25` and still diverged, so 0.25 is too small to reach a clean route
+in the time available — but 2.0 is documented to diverge.
+
+route9 therefore runs with:
+
+```
+--router2-cong-mult 0.5
+--router2-bb-budget
+```
+
+`--router2-bb-budget` sizes each net's routing box from timing
+criticality — tight for critical nets, loose for slack ones — instead of
+growing every box on congestion, which is what makes the congestion
+weight grow at all.
+
+route8's log is preserved as `route8-nextpnr.log.diverged` — the
+divergence is evidence, not a failure to be tidied away.
