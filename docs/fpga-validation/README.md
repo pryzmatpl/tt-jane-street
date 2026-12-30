@@ -88,3 +88,27 @@ Re-launch route6 detached on `piotro` (placer `sa`, router `router2`,
 `fpga/build/route6/jane.fasm` only at the end. Then `frames` → `load` → `finish-fpga.sh` for the
 duty-cycle decision. AC1 (bitstream built **and loaded**) stays open until `jane.bit` exists and a
 load transcript shows the chain readback.
+
+---
+
+## Route6 relaunch, 2026-12-30 (detached recipe)
+
+The nextpnr run must outlive the ssh session.  `timeout`/foreground kills it with 143; use
+`setsid nohup` on the host and then poll:
+
+```bash
+ssh -i ~/.ssh/jaisiu_host_ed25519 piotro@host.docker.internal '
+  cd ~/jtag-work/oxc7 && setsid nohup ./bin/nextpnr-xilinx \
+    --json ~/.jaisiu/workspace/tt-jane-street/fpga/build/jane.json \
+    --top jane_top_x --device xc7z010clg400-1 \
+    -o xdc=~/.jaisiu/workspace/tt-jane-street/fpga/synth/jane.xdc \
+    -o fasm=~/.jaisiu/workspace/tt-jane-street/fpga/build/route6/jane.fasm \
+    --report ~/.jaisiu/workspace/tt-jane-street/fpga/build/route6/report.json \
+    --freq 50 --threads 4 --placer sa --router router2 --router2-cong-mult 0.25 \
+    > ~/jane-route6-logs/route6-nextpnr.log 2>&1 < /dev/null &'
+
+# poll: grep the log for "Max frequency" / "iter=" and test for route6/jane.fasm
+```
+
+The log goes to `~/jane-route6-logs/route6-nextpnr.log` (not the repo) because nextpnr writes
+`jane.fasm` only at the end; `fpga/await-fpga.sh` polls for it.
