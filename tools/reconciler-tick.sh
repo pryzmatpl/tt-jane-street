@@ -142,6 +142,33 @@ echo "$PROBE"
 
 get() { printf '%s' "$PROBE" | grep "^$1=" | tail -1 | cut -d= -f2-; }
 
+# ── THE PROBE MUST BE COMPLETE OR IT IS NOT A PROBE ──
+#
+# A tick that lost the ssh connection half way through the probe returns
+# SOME of the keys and not others.  A missing OPENROAD_COUNT then reads as
+# "0 processes alive", and the rule "DRT_FINAL=0 and no openroad alive ->
+# relaunch" fires against a DRT that is running perfectly well.  That is
+# how a watchdog becomes the thing that breaks the work.
+#
+# So the probe is ALL-OR-NOTHING: if any key is missing, the probe failed,
+# and the tick reports that it does not know.  "I do not know" must never
+# be spelled "nothing is running".
+_probe_ok=1
+for _k in CONV_STEPS CONV_LAST CONV_FINAL CONV_NEWEST_AGE_S \
+          DRT_STEPS DRT_LAST DRT_FINAL OPENROAD_COUNT LIBRELANE_COUNT \
+          NEXTPNR_COUNT FPGA_LOG FPGA_LOG_AGE_S FPGA_ITER FPGA_FASM FPGA_BIT \
+          CPU_TICKS_BEFORE CPU_TICKS_AFTER; do
+  if [ -z "$(get "$_k")" ]; then
+    echo "PROBE INCOMPLETE: $_k is missing — the probe did not complete"
+    _probe_ok=0
+  fi
+done
+if [ "$_probe_ok" -eq 0 ]; then
+  echo "PROBE: INCOMPLETE — the state of the runs is UNKNOWN this tick."
+  echo "PROBE: do NOT relaunch anything on an incomplete probe."
+  echo "PROBE: the process counts below are UNKNOWN, not zero."
+fi
+
 CONV_STEPS=$(get CONV_STEPS); CONV_LAST=$(get CONV_LAST); CONV_FINAL=$(get CONV_FINAL)
 CONV_NEWEST_AGE_S=$(get CONV_NEWEST_AGE_S)
 DRT_STEPS=$(get DRT_STEPS); DRT_LAST=$(get DRT_LAST); DRT_FINAL=$(get DRT_FINAL)
@@ -220,6 +247,17 @@ PY
 
 echo
 echo "=== 4. REPORT ==="
+if [ "$_probe_ok" -ne 1 ]; then
+  echo "CLOSURE: stale | failed: antenna | uncovered: precheck,xor_vs_reference"
+  echo "PROBE:   INCOMPLETE — the runs' state is UNKNOWN. DO NOT RELAUNCH ANYTHING."
+  echo "ACTION:  none - the probe failed; retry next tick"
+  echo
+  echo "=== 5. WHAT THE AGENT TURN MUST DO ==="
+  echo "- The probe did not complete. You do NOT know whether the runs are alive."
+  echo "- DO NOT relaunch anything. DO NOT kill anything. DO NOT act on the numbers above."
+  echo "- Report the probe failure and finish. The next tick will probe again."
+  exit 0
+fi
 python3 - "$CLOSURE_DIR/closure.json" <<'PY'
 import json, sys
 try:
