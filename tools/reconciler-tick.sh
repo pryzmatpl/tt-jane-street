@@ -87,6 +87,20 @@ emit "LIBRELANE_COUNT=$(ps -eo cmd | grep -E 'python3 -m librelane' | grep -v gr
 emit "NEXTPNR_COUNT=$(ps -eo cmd | grep 'oxc7/libexec/nextpnr' | grep -v grep | wc -l)"
 emit "LOAD=$(cut -d' ' -f1-3 /proc/loadavg)"
 
+# ── THE LIVENESS SIGNAL THAT ACTUALLY WORKS ──
+#
+# The DRT writes its output only when it FINISHES, so "the newest file in
+# the tree is N minutes old" says nothing about whether it is working --
+# it is the step-start time, not the progress.  The thing that says the
+# router is alive is that it is BURNING CPU.
+#
+# So: take the CPU time an openroad process has accumulated, wait 20 s,
+# and take it again.  A process that gains CPU time in 20 s is computing.
+# The delta is the number, and it is the number the decision is made on.
+emit "CPU_TICKS_BEFORE=$(ps -eo time,args | grep 'bin/openroad' | grep -v grep | awk '{print $1}' | head -1 | tr -d ':' || true)"
+sleep 20
+emit "CPU_TICKS_AFTER=$(ps -eo time,args | grep 'bin/openroad' | grep -v grep | awk '{print $1}' | head -1 | tr -d ':' || true)"
+
 # --- the FPGA route: the live log is in ~/jane-route*-logs/, NOT in build/ ---
 _fpga_log=""
 _fpga_age=-1
@@ -101,11 +115,19 @@ done
 if [ -n "$_fpga_log" ]; then
   emit "FPGA_LOG=$_fpga_log"
   emit "FPGA_LOG_AGE_S=$(( $(date +%s) - $_fpga_age ))"
-  emit "FPGA_ITER=$(tail -1 "$_fpga_log" 2>/dev/null | grep -oE 'iter=[0-9]+' | head -1)"
+  # Two formats: the placer prints "at iteration #N: temp = ...", the router
+  # prints "iter=N wires=... overused=...".  Report whichever is last, and
+  # keep the overused count, because it is what says whether the router is
+  # converging.
+  # -a: the nextpnr log carries NUL bytes, so grep treats it as binary and
+  # prints "binary file matches" instead of the match.
+  emit "FPGA_ITER=$(tail -c 4096 "$_fpga_log" 2>/dev/null | grep -aoE 'iter=[0-9]+|iteration #[0-9]+' | tail -1 | tr -d '#')"
+  emit "FPGA_OVERUSED=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | tail -1 | cut -d= -f2)"
 else
   emit "FPGA_LOG=none"
   emit "FPGA_LOG_AGE_S=-1"
   emit "FPGA_ITER=none"
+  emit "FPGA_OVERUSED=none"
 fi
 emit "FPGA_FASM=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/route*/jane.fasm 2>/dev/null | wc -l)"
 emit "FPGA_BIT=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/jane.bit 2>/dev/null | wc -l)"
@@ -126,18 +148,29 @@ DRT_STEPS=$(get DRT_STEPS); DRT_LAST=$(get DRT_LAST); DRT_FINAL=$(get DRT_FINAL)
 OPENROAD_COUNT=$(get OPENROAD_COUNT); LIBRELANE_COUNT=$(get LIBRELANE_COUNT)
 NEXTPNR_COUNT=$(get NEXTPNR_COUNT)
 FPGA_LOG=$(get FPGA_LOG); FPGA_LOG_AGE_S=$(get FPGA_LOG_AGE_S); FPGA_ITER=$(get FPGA_ITER)
+FPGA_OVERUSED=$(get FPGA_OVERUSED)
+CPU_BEFORE=$(get CPU_TICKS_BEFORE); CPU_AFTER=$(get CPU_TICKS_AFTER)
+
+# The CPU delta, in seconds of CPU over a 20 s window.  A value above 1
+# means the DRT is computing; below 1 means it is alive but not working.
+CPU_DELTA=""
+if [ -n "$CPU_BEFORE" ] && [ -n "$CPU_AFTER" ]; then
+  CPU_DELTA=$(( CPU_AFTER - CPU_BEFORE ))
+fi
 FPGA_FASM=$(get FPGA_FASM); FPGA_BIT=$(get FPGA_BIT)
 
 echo
 echo "=== 3. the state line ==="
 python3 - "$STATE" "$CLOSURE_DIR/closure.json" "$CONV_STEPS" "$CONV_LAST" "$CONV_FINAL" "$CONV_NEWEST_AGE_S" \
                   "$DRT_STEPS" "$DRT_LAST" "$DRT_FINAL" "$OPENROAD_COUNT" "$LIBRELANE_COUNT" \
-                  "$NEXTPNR_COUNT" "$FPGA_LOG" "$FPGA_LOG_AGE_S" "$FPGA_ITER" "$FPGA_FASM" "$FPGA_BIT" <<'PY'
+                  "$NEXTPNR_COUNT" "$FPGA_LOG" "$FPGA_LOG_AGE_S" "$FPGA_ITER" "$FPGA_FASM" "$FPGA_BIT" \
+                  "$CPU_DELTA" "$FPGA_OVERUSED" <<'PY'
 import json, os, sys, datetime
 
 (state_path, closure_path, conv_steps, conv_last, conv_final, conv_age,
  drt_steps, drt_last, drt_final, openroad, librelane,
- nextpnr, fpga_log, fpga_age, fpga_iter, fpga_fasm, fpga_bit) = sys.argv[1:18]
+ nextpnr, fpga_log, fpga_age, fpga_iter, fpga_fasm, fpga_bit,
+ cpu_delta, fpga_overused) = sys.argv[1:20]
 
 def num(x, d=0):
     try:
@@ -162,6 +195,10 @@ line = {
     "fpga_iter": fpga_iter,
     "fpga_fasm": num(fpga_fasm),
     "fpga_bit": num(fpga_bit),
+    "fpga_overused": fpga_overused if fpga_overused else None,
+    # Seconds of CPU the DRT gained over a 20 s window.  Above 1 means it
+    # is computing; at or below 1 means it is alive but not working.
+    "drt_cpu_delta_s": num(cpu_delta, -1),
 }
 
 # The gate's verdict, read out of the artefact it wrote.
@@ -197,7 +234,8 @@ PY
 echo "CONV: steps=${CONV_STEPS:-0} last=${CONV_LAST:-none} final=${CONV_FINAL:-0} newest_age_s=${CONV_NEWEST_AGE_S:-?}"
 echo "DRT:  steps=${DRT_STEPS:-0} last=${DRT_LAST:-none} final=${DRT_FINAL:-0}"
 echo "PROCS: openroad=${OPENROAD_COUNT:-0} librelane=${LIBRELANE_COUNT:-0} nextpnr=${NEXTPNR_COUNT:-0}"
-echo "FPGA: log_age_s=${FPGA_LOG_AGE_S:-?} iter=${FPGA_ITER:-none} fasm=${FPGA_FASM:-0} bit=${FPGA_BIT:-0}"
+echo "FPGA: log_age_s=${FPGA_LOG_AGE_S:-?} iter=${FPGA_ITER:-none} overused=${FPGA_OVERUSED:-none} fasm=${FPGA_FASM:-0} bit=${FPGA_BIT:-0}"
+echo "LIVENESS: drt_cpu_delta_s=${CPU_DELTA:-?} over a 20 s window (>1 = computing)"
 
 echo
 echo "=== 5. WHAT THE AGENT TURN MUST DO ==="
@@ -206,8 +244,13 @@ cat <<'GUIDE'
   Run: bash /home/node/.jaisiu/workspace/tt-jane-street/tools/post-rebuild.sh <run-dir>
   where <run-dir> is /home/piotro/.jaisiu/flow-reruns/t25ns-conv/runs/wokwi or
   /home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi.  Read its output.
-- If CONV_NEWEST_AGE_S > 3600 and CONV_FINAL != 1  -> the conv flow is stuck
-  or dead.  Check for a live process first.  If dead, relaunch with
+- The LIVENESS number is the DRT's CPU delta over 20 s.  A delta above 1
+  means it is COMPUTING -- do not touch it, whatever the file ages say.
+  The DRT writes its output only when it finishes, so a tree whose newest
+  file is old is NOT evidence of a stuck router.
+- If drt_cpu_delta_s <= 1 AND CONV_FINAL != 1 AND DRT_FINAL != 1  -> the
+  DRT is alive but not working, or dead.  Check for the process first.
+  If there is no openroad process at all, relaunch with
   tools/launch-conv-25ns.sh on the host (detached, nohup setsid).
 - If DRT_FINAL=0 and no openroad/librelane process is alive  -> the probe DRT
   is dead.  Relaunch with the resume command in the prompt (librelane image,
