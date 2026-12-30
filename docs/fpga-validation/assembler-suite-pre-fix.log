@@ -1,0 +1,62 @@
+== run_tests ==
+
+20/21 tests passed
+
+--- test_the_protocol_specific_names_are_aliases ---
+Traceback (most recent call last):
+  File "/home/node/.jaisiu/workspace/tt-jane-street/test/run_tests.py", line 315, in main
+    fn()
+  File "/home/node/.jaisiu/workspace/tt-jane-street/test/run_tests.py", line 142, in test_the_protocol_specific_names_are_aliases
+    assert jas.parse_pin("SCLK") == jas.parse_pin("TX0")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+
+EXIT=1
+== pytest test_jas ==
+/usr/bin/python3: No module named pytest
+EXIT=1
+== check_asm_rtl ==
+the RTL's instruction word
+  opcode   ir[31:24]
+  delay    ir[23:8]   (16 bits)
+  pin      ir[7:3]
+  level    ir[2]
+  cond     ir[1]
+  aux      ir[0]
+  side mask aux_word[29:15]   (15 bits)
+
+PASS  the opcode is one-hot in the RTL's opcode field  assembler shifts by 24, the RTL reads from bit 24
+PASS  a delay survives the assembler->RTL round trip  delay 6250 (9600 baud at 60 MHz) -> ir[23:8] = 6250
+PASS  the delay field's top bit survives  the maximum delay is 65535 cycles
+PASS  the highest protocol pin survives  pin 13 -> ir[7:3] = 13
+PASS  the level bit survives
+PASS  the cond bit survives
+PASS  the aux bit survives
+PASS  level/cond/aux are clear when they are zero
+PASS  the side-set mask survives  mask 0x7FFF -> aux_word[29:15]
+PASS  the side-set value survives  value 0x7FFF -> aux_word[14:0]
+PASS  the RTL's mask register is wide enough for the assembler's mask  MASK_W=15, the aux word's mask field is 15 bits wide
+PASS  the RTL's mask register is wide enough for every pin  MASK_W=15, PIN_COUNT=14
+PASS  the side-set value register is wide enough for every pin  PIN_W=14, PIN_COUNT=14
+PASS  the assembler's pin map == the RTL's pin map  {'tx0': 0, 'tx1': 1, 'tx2': 2, 'tx3': 3, 'rx0': 4, 'rx1': 5, 'rx2': 6, 'rx3': 7, 'out0': 8, 'out1': 9, 'out2': 10, 'out3': 11, 'out4': 12, 'out5': 13}
+PASS  the side-set mask is wide enough for every pin  MASK_W=15, PIN_COUNT=14
+PASS  the RTL's bidirectional pins are 0..3  uio[3:0] -> pin_in[3:0]
+PASS  the RTL's sampled pins are 4..7  ui_in[7:4] -> pin_in[7:4]
+PASS  the RTL's driven pins are 8..13  pio_pin_out[13:8] -> pin_in[13:8]
+
+RESULT: the assembler and the RTL agree on every field
+EXIT=0
+== check_protocols_on_rtl ==
+ERROR UART 8N1 (uart_tx.asm): [Errno 2] No such file or directory: 'vvp'
+ERROR SPI mode 0 (spi_pair.asm): [Errno 2] No such file or directory: 'vvp'
+ERROR I2C 100 kHz (i2c_pair.asm): [Errno 2] No such file or directory: 'vvp'
+ERROR Modbus RTU (modbus.asm): [Errno 2] No such file or directory: 'vvp'
+ERROR CAN 500 kbit/s (can.asm): [Errno 2] No such file or directory: 'vvp'
+ERROR Manchester biphase (manchester.asm): [Errno 2] No such file or directory: 'vvp'
+ERROR PWM (pwm.asm): [Errno 2] No such file or directory: 'vvp'
+SKIP  one-wire 16 kbit/s (onewire.asm) -- needs a two-engine or a host-driven check
+SKIP  LIN 19200 baud (lin.asm) -- needs a two-engine or a host-driven check
+SKIP  JTAG boundary scan (jtag.asm) -- needs a two-engine or a host-driven check
+
+7 protocol(s) failed on the RTL
+EXIT=1

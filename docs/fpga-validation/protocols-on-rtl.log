@@ -1,0 +1,12 @@
+PASS  UART 8N1 (uart_tx.asm) -- a UART receiver read 0x41 (stop bit 1); expected 0x41
+PASS  SPI mode 0 (spi_pair.asm) -- the byte came out MSB first; the clock's period is 40 cycles
+PASS  I2C 100 kHz (i2c_pair.asm) -- SCL period 400 cycles = 100 kHz
+PASS  Modbus RTU (modbus.asm) -- byte 0x5a read back; gap 160389 cycles
+PASS  CAN 500 kbit/s (can.asm) -- the start of frame is dominant; the first gaps are []
+PASS  Manchester biphase (manchester.asm) -- transitions evenly spaced 20 cycles apart
+PASS  PWM (pwm.asm) -- high 10002 cycles, period 40005 cycles
+SKIP  one-wire 16 kbit/s (onewire.asm) -- needs a two-engine or a host-driven check
+SKIP  LIN 19200 baud (lin.asm) -- needs a two-engine or a host-driven check
+SKIP  JTAG boundary scan (jtag.asm) -- needs a two-engine or a host-driven check
+
+every protocol checked on the RTL
