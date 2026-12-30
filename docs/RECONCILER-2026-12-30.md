@@ -592,3 +592,47 @@ project: **a file's age or size is not a progress signal in an EDA
 tool.** The DRT writes its DEF at the end. Magic writes its DRC report
 at the end. The nextpnr log grows, but the placer's own iteration
 counter is the only measure of the placer's progress.
+
+## 18. route9's router has started — the divergence test is live
+
+route9's placement finished at 19:43 UTC with the timing already
+passing:
+
+```
+Info: Max frequency for clock   'bscan_drck': 361.01 MHz (PASS at 50.00 MHz)
+Info: Max frequency for clock 'u_bridge.clk': 64.74 MHz (PASS at 50.00 MHz)
+Info: Running main router loop...
+```
+
+Then the router's first iteration:
+
+```
+iter=1 wires=422551 overused=30476 overuse=33710 archfail=NA
+```
+
+**30476 is the same starting point route5 and route8 had** (30107 and
+30476 respectively). So the comparison is exact: route9 is on the same
+trajectory as the runs that diverged, and the only difference is
+`--router2-cong-mult 0.5 --router2-bb-budget` instead of the default
+2.0.
+
+route5's trajectory from the same start:
+
+```
+iter=1  30107   iter=31  1530   iter=61  3599
+iter=7  13931   iter=37  1483   iter=79  6758
+iter=13  4526   iter=43  1773   iter=91 10728
+iter=19  2305   iter=55  2818   iter=97 12723
+iter=25  1747   iter=79  6758   iter=99 12930  <- dead, no .fasm
+```
+
+The minimum was **1392 at iter 34**, and from there it rose
+monotonically until nextpnr's 100-iteration ceiling ended it.
+
+So the test is: does route9 keep descending past its minimum instead of
+turning around? The tick now reports the last 8 overused values and
+flags `DIVERGING=YES` the moment three of them rise in a row, so the
+turnaround will be visible while the run can still be replaced.
+
+router2's iterations are slow — about two minutes each — so this takes
+a while to answer.
