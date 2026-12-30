@@ -161,3 +161,41 @@ exact at any clock rate — the chip has no internal divider.  The
 programs in `programs/` derive their periods from the chip's own
 `CLOCK_PERIOD` (see `docs/CLOCK-PERIOD-CONSISTENCY.md`), so they mean
 the same thing on the board and on the die.
+
+---
+
+## route10: the congestion weight, and why route9 diverged
+
+`nextpnr`'s own help says of `--router2-cong-mult`:
+
+> how much the present-congestion weight grows per router iteration
+> (default 2.0; smaller converges more slowly but **STOPS LARGE DESIGNS
+> DIVERGING**)
+
+Every route so far has diverged, and every one of them has the same
+shape: the router converges to a minimum, turns around, and climbs until
+nextpnr's 100-iteration ceiling kills it with **no `.fasm` written**.
+
+| route | `--router2-cong-mult` | best (min) overused | last | ratio | outcome |
+|---|---|---|---|---|---|
+| route5 | 0.25 | 1392 (iter 34) | 12930 (iter 99) | 9.3x | iteration ceiling, no `.fasm` |
+| route8 | 2.0 (default) | 6895 (iter 7) | 7529 | 1.09x | diverged |
+| route9 | 0.5 | 1498 (iter 28) | 3252 (iter 47) | **2.17x** | diverged |
+| **route10** | **0.25** | — | — | — | running |
+
+route9 is the clearest measurement yet, because it got far enough to
+show the full turn-around: it descended monotonically from 30476 to
+**1498 at iter 28**, then rose for **nine consecutive iterations** to
+3252 — 217% of its best value — with the wire count climbing in step
+(488k → 494k), which is the router adding wires to a layout it is
+losing. It was killed at iter 47 rather than left to run to the
+ceiling, because the trend was already route5's.
+
+route10 therefore runs `--router2-cong-mult 0.25` and keeps
+`--router2-bb-budget`, which sizes each net's routing box from timing
+criticality (tight for critical nets, loose for slack nets) instead of
+growing every box on congestion — growing the boxes is what makes the
+congestion weight grow at all.
+
+route9's log is preserved as `~/jane-route9-logs/route9-nextpnr.log.diverged`.
+The divergence is evidence, not a failure to be tidied away.
