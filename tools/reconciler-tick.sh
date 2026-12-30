@@ -130,14 +130,14 @@ FPGA_FASM=$(get FPGA_FASM); FPGA_BIT=$(get FPGA_BIT)
 
 echo
 echo "=== 3. the state line ==="
-python3 - "$CLOSURE_DIR/closure.json" "$CONV_STEPS" "$CONV_LAST" "$CONV_FINAL" "$CONV_NEWEST_AGE_S" \
+python3 - "$STATE" "$CLOSURE_DIR/closure.json" "$CONV_STEPS" "$CONV_LAST" "$CONV_FINAL" "$CONV_NEWEST_AGE_S" \
                   "$DRT_STEPS" "$DRT_LAST" "$DRT_FINAL" "$OPENROAD_COUNT" "$LIBRELANE_COUNT" \
                   "$NEXTPNR_COUNT" "$FPGA_LOG" "$FPGA_LOG_AGE_S" "$FPGA_ITER" "$FPGA_FASM" "$FPGA_BIT" <<'PY'
 import json, os, sys, datetime
 
-(closure_path, conv_steps, conv_last, conv_final, conv_age,
+(state_path, closure_path, conv_steps, conv_last, conv_final, conv_age,
  drt_steps, drt_last, drt_final, openroad, librelane,
- nextpnr, fpga_log, fpga_age, fpga_iter, fpga_fasm, fpga_bit) = sys.argv[1:17]
+ nextpnr, fpga_log, fpga_age, fpga_iter, fpga_fasm, fpga_bit) = sys.argv[1:18]
 
 def num(x, d=0):
     try:
@@ -175,7 +175,7 @@ except Exception as e:
     line["closure_verdict"] = "unreadable"
     line["closure_error"] = str(e)[:120]
 
-state = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reconcile-state.jsonl")
+state = state_path
 with open(state, "a") as f:
     f.write(json.dumps(line) + "\n")
 print(json.dumps(line))
