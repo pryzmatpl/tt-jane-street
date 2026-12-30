@@ -94,12 +94,38 @@ emit "LOAD=$(cut -d' ' -f1-3 /proc/loadavg)"
 # it is the step-start time, not the progress.  The thing that says the
 # router is alive is that it is BURNING CPU.
 #
-# So: take the CPU time an openroad process has accumulated, wait 20 s,
-# and take it again.  A process that gains CPU time in 20 s is computing.
-# The delta is the number, and it is the number the decision is made on.
-emit "CPU_TICKS_BEFORE=$(ps -eo time,args | grep 'bin/openroad' | grep -v grep | awk '{print $1}' | head -1 | tr -d ':' || true)"
-sleep 20
-emit "CPU_TICKS_AFTER=$(ps -eo time,args | grep 'bin/openroad' | grep -v grep | awk '{print $1}' | head -1 | tr -d ':' || true)"
+# So: take the CPU time the openroad processes have accumulated, wait,
+# and take it again.  A process that gains CPU time is computing.
+#
+# TWO THINGS LEARNED THE HARD WAY:
+#
+# 1. The wait must be SHORT and must not be the script's dominant cost.
+#    A 20 s sleep inside the probe got the whole script SIGKILLed by the
+#    harness mid-probe on 2026-12-30 (twice: once as a bare exec, once
+#    inside the cron agent turn).  A watchdog that dies on its own
+#    schedule is not a watchdog.  The wait is now 8 s, and the probe is
+#    written so that losing the second sample degrades the signal rather
+#    than killing the tick.
+#
+# 2. The CPU time must be EVERY THREAD's CPU, summed, and it must be
+#    raw TICKS -- the gateway does the arithmetic, where there is no
+#    quoting to get wrong.
+#    `ps -o time` reports only the MAIN thread: on 2026-12-30 it showed
+#    09:23:05 for a process that had really accumulated 09:23:05 on its
+#    main thread but 33,785 s across its 48 threads.  The delta over the
+#    window was 7 s by `ps` and 115 s by the real sum -- so the tick was
+#    reading about 6 % of the signal, and a busy 24-thread router could
+#    have read as "not working".
+#    So the sum comes from /proc/PID/task/*/stat, fields 14 and 15
+#    (utime and stime), across every thread of every openroad process.
+_cpu_ticks() {
+  for _p in $(pgrep -f 'bin/openroad' 2>/dev/null); do
+    cat /proc/"$_p"/task/*/stat 2>/dev/null | awk '{s+=$14+$15} END {print s+0}'
+  done | awk '{t+=$1} END {print t+0}'
+}
+emit "CPU_TICKS_BEFORE=$(_cpu_ticks)"
+sleep 8
+emit "CPU_TICKS_AFTER=$(_cpu_ticks)"
 
 # --- the FPGA route: the live log is in ~/jane-route*-logs/, NOT in build/ ---
 _fpga_log=""
@@ -178,11 +204,12 @@ FPGA_LOG=$(get FPGA_LOG); FPGA_LOG_AGE_S=$(get FPGA_LOG_AGE_S); FPGA_ITER=$(get 
 FPGA_OVERUSED=$(get FPGA_OVERUSED)
 CPU_BEFORE=$(get CPU_TICKS_BEFORE); CPU_AFTER=$(get CPU_TICKS_AFTER)
 
-# The CPU delta, in seconds of CPU over a 20 s window.  A value above 1
+# The CPU delta, in seconds of CPU over the wait window.  A value above 1
 # means the DRT is computing; below 1 means it is alive but not working.
 CPU_DELTA=""
 if [ -n "$CPU_BEFORE" ] && [ -n "$CPU_AFTER" ]; then
-  CPU_DELTA=$(( CPU_AFTER - CPU_BEFORE ))
+  # Raw ticks: 100 per second.  Divide so the number is in CPU SECONDS.
+  CPU_DELTA=$(( (CPU_AFTER - CPU_BEFORE) / 100 ))
 fi
 FPGA_FASM=$(get FPGA_FASM); FPGA_BIT=$(get FPGA_BIT)
 
@@ -223,7 +250,7 @@ line = {
     "fpga_fasm": num(fpga_fasm),
     "fpga_bit": num(fpga_bit),
     "fpga_overused": fpga_overused if fpga_overused else None,
-    # Seconds of CPU the DRT gained over a 20 s window.  Above 1 means it
+    # Seconds of CPU the DRT gained over the wait window.  Above 1 means it
     # is computing; at or below 1 means it is alive but not working.
     "drt_cpu_delta_s": num(cpu_delta, -1),
 }
@@ -273,7 +300,7 @@ echo "CONV: steps=${CONV_STEPS:-0} last=${CONV_LAST:-none} final=${CONV_FINAL:-0
 echo "DRT:  steps=${DRT_STEPS:-0} last=${DRT_LAST:-none} final=${DRT_FINAL:-0}"
 echo "PROCS: openroad=${OPENROAD_COUNT:-0} librelane=${LIBRELANE_COUNT:-0} nextpnr=${NEXTPNR_COUNT:-0}"
 echo "FPGA: log_age_s=${FPGA_LOG_AGE_S:-?} iter=${FPGA_ITER:-none} overused=${FPGA_OVERUSED:-none} fasm=${FPGA_FASM:-0} bit=${FPGA_BIT:-0}"
-echo "LIVENESS: drt_cpu_delta_s=${CPU_DELTA:-?} over a 20 s window (>1 = computing)"
+echo "LIVENESS: drt_cpu_delta_s=${CPU_DELTA:-?} of CPU over an 8 s window (>1 = computing)"
 
 echo
 echo "=== 5. WHAT THE AGENT TURN MUST DO ==="
@@ -282,7 +309,7 @@ cat <<'GUIDE'
   Run: bash /home/node/.jaisiu/workspace/tt-jane-street/tools/post-rebuild.sh <run-dir>
   where <run-dir> is /home/piotro/.jaisiu/flow-reruns/t25ns-conv/runs/wokwi or
   /home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi.  Read its output.
-- The LIVENESS number is the DRT's CPU delta over 20 s.  A delta above 1
+- The LIVENESS number is the DRT's CPU delta over the 8 s window.  A delta above 1
   means it is COMPUTING -- do not touch it, whatever the file ages say.
   The DRT writes its output only when it finishes, so a tree whose newest
   file is old is NOT evidence of a stuck router.
