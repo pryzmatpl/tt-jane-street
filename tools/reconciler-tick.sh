@@ -128,10 +128,18 @@ sleep 8
 emit "CPU_TICKS_AFTER=$(_cpu_ticks)"
 
 # --- the FPGA route: the live log is in ~/jane-route*-logs/, NOT in build/ ---
+#
+# Only the LIVE log counts.  A preserved copy -- route8-nextpnr.log.diverged,
+# route8-nextpnr.orig-router-iter1-3.log -- has the same mtime as the run
+# that wrote it and would otherwise be picked as "the" log, and the tick
+# would then read a FROZEN router's numbers.
 _fpga_log=""
 _fpga_age=-1
 for f in /home/piotro/jane-route*-logs/*.log; do
   [ -f "$f" ] || continue
+  # A preserved copy carries a suffix after the .log; the live log's name
+  # ends in .log.
+  case "$f" in *.log) ;; *) continue ;; esac
   m=$(stat -c %Y "$f")
   if [ "$_fpga_age" -lt 0 ] || [ "$m" -gt "$_fpga_age" ]; then
     _fpga_age=$m
@@ -149,11 +157,38 @@ if [ -n "$_fpga_log" ]; then
   # prints "binary file matches" instead of the match.
   emit "FPGA_ITER=$(tail -c 4096 "$_fpga_log" 2>/dev/null | grep -aoE 'iter=[0-9]+|iteration #[0-9]+' | tail -1 | tr -d '#')"
   emit "FPGA_OVERUSED=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | tail -1 | cut -d= -f2)"
+  # ── THE DIVERGENCE CHECK ──
+  #
+  # router2 can converge and then DIVERGE: route5 reached overused 1392
+  # at iter 34 and rose monotonically to 12930 by iter 99, where
+  # nextpnr's 100-iteration ceiling ended it with no .fasm written.  The
+  # symptom is simple -- the overused count RISING for several
+  # consecutive iterations.
+  #
+  # So: take the last 8 overused values, and if the last 3 are each
+  # larger than the one before, the router is diverging.  That is worth
+  # reporting while there is still time to act, because the run that
+  # diverges ends with nothing.
+  _ov=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | cut -d= -f2 | tail -8 | tr '\n' ' ')
+  _div="no"
+  _last3=$(echo "$_ov" | tr ' ' '\n' | tail -3 | tr '\n' ' ')
+  set -- $_last3
+  if [ $# -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ]; then
+    if [ "$2" -gt "$1" ] && [ "$3" -gt "$2" ]; then _div="YES"; fi
+  elif [ -z "$_ov" ]; then
+    # No router iterations yet -- the placer is still running.  That is
+    # not a divergence; it is the start.
+    _div="no (placer still running)"
+  fi
+  emit "FPGA_DIVERGING=$_div"
+  emit "FPGA_OVERUSED_SERIES=$_ov"
 else
   emit "FPGA_LOG=none"
   emit "FPGA_LOG_AGE_S=-1"
   emit "FPGA_ITER=none"
   emit "FPGA_OVERUSED=none"
+  emit "FPGA_DIVERGING=unknown"
+  emit "FPGA_OVERUSED_SERIES="
 fi
 emit "FPGA_FASM=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/route*/jane.fasm 2>/dev/null | wc -l)"
 emit "FPGA_BIT=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/jane.bit 2>/dev/null | wc -l)"
@@ -183,7 +218,7 @@ _probe_ok=1
 for _k in CONV_STEPS CONV_LAST CONV_FINAL CONV_NEWEST_AGE_S \
           DRT_STEPS DRT_LAST DRT_FINAL OPENROAD_COUNT LIBRELANE_COUNT \
           NEXTPNR_COUNT FPGA_LOG FPGA_LOG_AGE_S FPGA_ITER FPGA_FASM FPGA_BIT \
-          CPU_TICKS_BEFORE CPU_TICKS_AFTER; do
+          CPU_TICKS_BEFORE CPU_TICKS_AFTER FPGA_DIVERGING; do
   if [ -z "$(get "$_k")" ]; then
     echo "PROBE INCOMPLETE: $_k is missing — the probe did not complete"
     _probe_ok=0
@@ -300,6 +335,8 @@ echo "CONV: steps=${CONV_STEPS:-0} last=${CONV_LAST:-none} final=${CONV_FINAL:-0
 echo "DRT:  steps=${DRT_STEPS:-0} last=${DRT_LAST:-none} final=${DRT_FINAL:-0}"
 echo "PROCS: openroad=${OPENROAD_COUNT:-0} librelane=${LIBRELANE_COUNT:-0} nextpnr=${NEXTPNR_COUNT:-0}"
 echo "FPGA: log_age_s=${FPGA_LOG_AGE_S:-?} iter=${FPGA_ITER:-none} overused=${FPGA_OVERUSED:-none} fasm=${FPGA_FASM:-0} bit=${FPGA_BIT:-0}"
+echo "FPGA: overused series (last 8): ${FPGA_OVERUSED_SERIES:-none}"
+echo "FPGA: DIVERGING=${FPGA_DIVERGING:-unknown}"
 echo "LIVENESS: drt_cpu_delta_s=${CPU_DELTA:-?} of CPU over an 8 s window (>1 = computing)"
 
 echo
@@ -320,6 +357,12 @@ cat <<'GUIDE'
 - If DRT_FINAL=0 and no openroad/librelane process is alive  -> the probe DRT
   is dead.  Relaunch with the resume command in the prompt (librelane image,
   -i runs/wokwi/45-openroad-stamidpnr-3/state_out.json).
+- If FPGA_DIVERGING=YES  -> router2 is DIVERGING, not converging.  This is
+  what killed route5: overused 1392 at iter 34, then 12930 by iter 99, where
+  the 100-iteration ceiling ended it with NO .fasm.  Kill it and start ONE
+  fresh route with a SMALLER --router2-cong-mult (route9 uses 0.5 with
+  --router2-bb-budget; the default 2.0 is what diverges).  The log goes to
+  ~/jane-route<N>-logs/ and the outputs to fpga/build/route<N>/.
 - If FPGA_FASM=0 and nextpnr is alive and FPGA_LOG_AGE_S > 1800  -> the router
   is stuck.  Kill it and start ONE fresh route with placer sa, router router2,
   --threads 16, --freq 50 (see fpga/build.sh).
