@@ -533,3 +533,27 @@ weight grow at all.
 
 route8's log is preserved as `route8-nextpnr.log.diverged` — the
 divergence is evidence, not a failure to be tidied away.
+
+## 16. The watcher that fires the rebuild chain by itself
+
+The ASIC flow's last artefact is `final/metrics.json`, and the thing
+that has to happen when it lands is `post-rebuild.sh` — install the
+rebuilt bytes, re-run the XOR against that run's own two stream-outs,
+re-run the precheck on the new GDS, re-derive the closure gate. None of
+that can start before the file exists.
+
+So the host runs a watcher that waits for the file and then runs the
+chain:
+
+```
+/home/piotro/.jaisiu/flow-reruns/watch-conv-final.sh
+  -> for up to 2 h: wait for final/metrics.json
+  -> bash tools/post-rebuild.sh $W
+  -> log to flow-reruns/post-rebuild.log
+```
+
+The tick script's `CONV: final=1` rule drives the same thing from the
+other side — the cron notices the file within 15 minutes and runs the
+chain itself. The watcher is the belt to that braces: it fires the
+moment the file appears rather than up to 15 minutes later, and it fires
+even if the cron is mid-run.
