@@ -405,3 +405,52 @@ half-returned probe left `OPENROAD_COUNT` empty, and empty reads as
 a DRT that was running perfectly. The probe is now **all-or-nothing**:
 if any key is missing the tick says the state is UNKNOWN, prints
 `DO NOT RELAUNCH ANYTHING`, and writes no state line.
+
+## 13. The rebuilt run's timing, at the slow corner
+
+Step 57 (`openroad-stapostpnr`), corner `nom_slow_1p08V_125C`:
+
+```
+timing__setup_vio__count__corner:nom_slow_1p08V_125C  0
+timing__hold_vio__count__corner:nom_slow_1p08V_125C   0
+timing__setup_ws__corner:nom_slow_1p08V_125C         8.682717013357871
+timing__hold_ws__corner:nom_slow_1p08V_125C          0.49199512523260563
+timing__setup_tns__corner:nom_slow_1p08V_125C        0.0
+timing__setup_wns__corner:nom_slow_1p08V_125C        0.0
+design__max_slew_violation__count__corner:...        0
+design__max_cap_violation__count__corner:...         0
+power__total                                          0.02395586110651493
+clock__skew__worst_setup__corner:...                 0.40192139642967806
+```
+
+**0 setup violations, 0 hold violations, +8.68 ns setup slack, +0.49 ns
+hold slack, 0 slew violations, 0 cap violations, 23.96 mW total power**
+at the slow corner. That is the acceptance test the flow's own config
+names — `timing__setup_vio__count__corner:nom_slow_1p08V_125C == 0` —
+and it passes.
+
+### The fanout number is the known artefact, and it must be read as one
+
+```
+design__max_fanout_violation__count__corner:nom_slow_1p08V_125C  51506
+```
+
+**This is not a regression and it is not a real measurement.**
+`docs/FINDINGS-2026-12-26.md`, Finding 2, already established it:
+`MAX_FANOUT_CONSTRAINT: 0` reaches the tools as `set_max_fanout 0.0000`,
+and OpenROAD's `set_max_fanout 0` does not mean "no limit" — it is a
+limit of **zero**, which nothing can meet, so the checker reports every
+net as a violation. The same doc records the released design at **301**
+and the CI build at **53,104**; this build reads **51,506**, in the same
+family.
+
+So this number must never be reported as "the design has 51,506 fanout
+violations". It means "the fanout limit is disabled and the checker is
+counting every net". The gate that matters is the one that measures
+against a real limit.
+
+What this build proves instead is that **removing the fanout constraint
+is what let the antenna gate close**: with no fanout limit the nets are
+not split into long chains by repair buffers, and the antenna effect has
+nothing to ride on. Antenna: **0 nets, 0 pins**. Routing: **0
+violations**. Timing at the slow corner: **0 violations, +8.68 ns**.
