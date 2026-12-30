@@ -184,15 +184,49 @@ if [ -n "$_fpga_log" ]; then
   #
   # A route that oscillates around its converged level satisfies (1)
   # never; a route that really diverges satisfies both.
+  #
+  # THE BEST VALUE MUST BE THE WHOLE RUN'S, NOT THE LAST 8 SAMPLES'.
+  #
+  # The rule's own comment says "the best value IT REACHED", and that is
+  # route5's question: 1392 at iter 34, then 12930 at iter 99.  But the
+  # implementation took the minimum of only the last 8 values, so a
+  # GRADUAL runaway -- the one that matters -- could never reach 2x,
+  # because the minimum slides up with the run.  Measured on route9 at
+  # iter 46: the global best was 1498 (iter 28) and the last value was
+  # 3092, so 3092/1498 = 206% -- route5's signature, past the 200%
+  # threshold -- while the last-8 window's minimum was 1953 and the
+  # ratio came out at 158%, BELOW the threshold.  The rule reported "no"
+  # on a route diverging in exactly the way route5 died.  The global best
+  # is what the rule means.
   _ov=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | cut -d= -f2 | tail -8 | tr '\n' ' ')
+  _ov_all=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | cut -d= -f2 | tr '\n' ' ')
   _div="no"
   # The minimum of the window, computed WITHOUT a nested command
   # substitution: the default shell here is dash, and a command
   # substitution inside one, with a pipeline inside it, is a syntax
   # error there.
-  _best=$(echo "$_ov" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -n | head -1)
-  _last3=$(echo "$_ov" | tr ' ' '\n' | tail -3 | tr '\n' ' ')
-  set -- $_last3
+  #
+  # The best value comes from the WHOLE RUN -- the value the router
+  # actually reached -- not from the last 8 samples (see the note above).
+  # The 8-sample window is still what decides whether the last three
+  # values are RISING, because that is the oscillation test.
+  _best=$(echo "$_ov_all" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -n | head -1)
+  # THE POSITIONAL PARAMETERS MUST BE SET FROM NUMERIC FIELDS ONLY.
+  #
+  # `set -- $_last3` on a string that ends in a NEWLINE produced only ONE
+  # argument, not three: the trailing newline makes the last field empty,
+  # so the shell dropped it and the values collapsed.  Measured on
+  # route9's log: `_last3` held "3252   " and `set --` yielded argcount=1
+  # -- and the same happened with 10 values (argcount=2) and with 20
+  # (argcount=2).  The guard below is `[ $# -eq 3 ]`, so the guard was
+  # NEVER true and the rule was DEAD CODE: it could not report a
+  # divergence no matter what the router did.  That is why it said "no"
+  # on route9 at 217% of its best value -- the same runaway that killed
+  # route5.
+  #
+  # So the values are filtered to numeric fields BEFORE they are split
+  # into positional parameters.  That makes `$#` reliably 3.
+  set -- $(echo "$_ov_all" | tr ' ' '\n' | grep -E '^[0-9]+$' | tail -3 | tr '\n' ' ')
   if [ $# -eq 3 ] && [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ -n "$_best" ]; then
     if [ "$_best" -gt 0 ]; then
       # integer ratio: last * 100 / best  >=  200  means "at least 2x"
