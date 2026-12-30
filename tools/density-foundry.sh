@@ -48,8 +48,24 @@ echo "=== out  = $OUT"
 # --density_only runs ONLY the density rules of the PDK's own deck, with
 # the deck's own limits (MFil.h 0.25 etc.).  --density_thr caps the
 # thread count so it does not fight the flow runs for the host's cores.
+#
+# THE MEMORY CAP IS NOT OPTIONAL.  The deck's connectivity derivation on a
+# 64 MB GDS grows to tens of gigabytes: measured on 2026-12-30, the
+# container's klayout reached 57 GB RSS and the host went to 108/110 GB
+# used, which starved every other job on the machine and put the three
+# live flow runs within an OOM kill of dying (the host has already
+# SIGKILLed two earlier detailed-routing attempts at exit 137).
+#
+# So the deck gets a hard cap, and the cap is set above what the deck
+# actually needs (it peaked around 1.3 GB of *klayout-reported* memory)
+# but far below what an unbounded run will take.  If the cap is hit, the
+# run dies and says so -- which is the right outcome: a bounded, failed
+# measurement is recoverable, and an OOM kill that takes the ASIC runs
+# with it is not.
 docker run --rm \
-  --name density-foundry-$$ \
+  --name "density-foundry-$$" \
+  --memory 12g --memory-swap 12g \
+  --cpus 8 \
   -v "$GDS":/work/in.gds:ro \
   -v "$DECK":/pdk/drc:ro \
   -v "$OUT":/work/out \
