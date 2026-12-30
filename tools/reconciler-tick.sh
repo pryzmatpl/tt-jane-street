@@ -237,6 +237,7 @@ OPENROAD_COUNT=$(get OPENROAD_COUNT); LIBRELANE_COUNT=$(get LIBRELANE_COUNT)
 NEXTPNR_COUNT=$(get NEXTPNR_COUNT)
 FPGA_LOG=$(get FPGA_LOG); FPGA_LOG_AGE_S=$(get FPGA_LOG_AGE_S); FPGA_ITER=$(get FPGA_ITER)
 FPGA_OVERUSED=$(get FPGA_OVERUSED)
+FPGA_DIVERGING=$(get FPGA_DIVERGING); FPGA_OVERUSED_SERIES=$(get FPGA_OVERUSED_SERIES)
 CPU_BEFORE=$(get CPU_TICKS_BEFORE); CPU_AFTER=$(get CPU_TICKS_AFTER)
 
 # The CPU delta, in seconds of CPU over the wait window.  A value above 1
@@ -253,13 +254,13 @@ echo "=== 3. the state line ==="
 python3 - "$STATE" "$CLOSURE_DIR/closure.json" "$CONV_STEPS" "$CONV_LAST" "$CONV_FINAL" "$CONV_NEWEST_AGE_S" \
                   "$DRT_STEPS" "$DRT_LAST" "$DRT_FINAL" "$OPENROAD_COUNT" "$LIBRELANE_COUNT" \
                   "$NEXTPNR_COUNT" "$FPGA_LOG" "$FPGA_LOG_AGE_S" "$FPGA_ITER" "$FPGA_FASM" "$FPGA_BIT" \
-                  "$CPU_DELTA" "$FPGA_OVERUSED" <<'PY'
+                  "$CPU_DELTA" "$FPGA_OVERUSED" "$FPGA_DIVERGING" "$FPGA_OVERUSED_SERIES" <<'PY'
 import json, os, sys, datetime
 
 (state_path, closure_path, conv_steps, conv_last, conv_final, conv_age,
  drt_steps, drt_last, drt_final, openroad, librelane,
  nextpnr, fpga_log, fpga_age, fpga_iter, fpga_fasm, fpga_bit,
- cpu_delta, fpga_overused) = sys.argv[1:20]
+ cpu_delta, fpga_overused, fpga_diverging, fpga_overused_series) = sys.argv[1:22]
 
 def num(x, d=0):
     try:
@@ -285,6 +286,10 @@ line = {
     "fpga_fasm": num(fpga_fasm),
     "fpga_bit": num(fpga_bit),
     "fpga_overused": fpga_overused if fpga_overused else None,
+    # YES when the router's overused count is RISING over three
+    # consecutive iterations -- the divergence that killed route5.
+    "fpga_diverging": fpga_diverging if fpga_diverging else None,
+    "fpga_overused_series": fpga_overused_series or None,
     # Seconds of CPU the DRT gained over the wait window.  Above 1 means it
     # is computing; at or below 1 means it is alive but not working.
     "drt_cpu_delta_s": num(cpu_delta, -1),
