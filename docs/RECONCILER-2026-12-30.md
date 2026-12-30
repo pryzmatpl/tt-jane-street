@@ -454,3 +454,33 @@ is what let the antenna gate close**: with no fanout limit the nets are
 not split into long chains by repair buffers, and the antenna effect has
 nothing to ride on. Antenna: **0 nets, 0 pins**. Routing: **0
 violations**. Timing at the slow corner: **0 violations, +8.68 ns**.
+
+## 14. The rebuilt run's XOR: 19 layers, 0 differences
+
+The XOR was the gate that was `inconclusive` because its evidence named
+a different run's GDS. This build ran its own:
+
+```
+59-magic-streamout/tt_um_jane_street.magic.gds
+  sha256 57c37c6d346ad0a6348774d2c456fe3621d61720884f884bc5e7c015377dafd8
+60-klayout-streamout/tt_um_jane_street.klayout.gds
+  sha256 525efc68f0c0a3b6b740d95ec53ddc246f47d3e72e6587d23c6d34084b4c2bd3
+```
+
+Step 65 says:
+
+```
+Running 'Checker.XOR' at 'runs/wokwi/65-checker-xor'…
+Check for XOR differences clear.
+```
+
+and the comparison itself, read out of `64-klayout-xor/xor.xml`:
+
+```
+layers compared : 19
+XOR items       : 0
+```
+
+Two independent writers of the same layout agree on every one of the 19
+layers, to the polygon. A layout that only one tool can write is a
+layout with a tool-dependent shape; this one does not have that.
