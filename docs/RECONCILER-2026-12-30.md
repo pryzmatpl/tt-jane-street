@@ -315,3 +315,93 @@ Two traps on the way:
 * the heredoc-fed python had no `__file__`, so it wrote
   `reconcile-state.jsonl` into the repo root instead of `tools/`. The
   path is now an argument.
+
+---
+
+## 11. The converging run's DRT PASSED
+
+At 19:08–19:11 UTC the CONVERGING run's detailed router finished and
+the flow walked past it:
+
+```
+45-openroad-stamidpnr-3
+46-openroad-detailedrouting     <- finished
+47-odb-removeroutingobstructions
+48-openroad-checkantennas-1     <- 0 violations
+49-checker-trdrc
+50-odb-reportdisconnectedpins
+51-checker-disconnectedpins
+52-odb-reportwirelength
+53-checker-wirelength
+54-openroad-fillinsertion
+55-odb-cellfrequencytables
+56-openroad-rcx
+57-openroad-stapostpnr          <- now here
+```
+
+**Routing: 0 violations.** The router's own log reads
+`[INFO DRT-0199] Number of violations = 0` on its last pass, and the
+DRC database it wrote has an empty `<items>` list.
+
+**Antenna: 0 nets, 0 pins.** Step 48:
+
+```
+[INFO ANT-0002] Found 0 net violations.
+[INFO ANT-0001] Found 0 pin violations.
+```
+
+and its metrics file:
+
+```
+antenna__violating__nets = 0
+antenna__violating__pins = 0
+```
+
+This is the hypothesis from section 6, confirmed by measurement: the
+converging config's `MAX_FANOUT_CONSTRAINT = 0` removes the driver of
+the long nets the antenna effect rides on. The previous build's residual
+was 5 nets / 7 pins, and the same flow's first check found 240 nets /
+467 pins. **All three gates that mattered — routing_drc, antenna, and
+the stale submission bytes — now have a path to closing.**
+
+The flow is at step 57 (`openroad-stapostpnr`), the static timing
+analysis. `final/metrics.json` comes after that.
+
+## 12. Three more bugs in the watchdog's own signal
+
+The cron tick reported that the tick script had been SIGKILLed
+mid-probe, and that was true. Chasing it found three bugs, each of
+which could have made the watchdog destroy a healthy run.
+
+**The wait killed the tick.** The probe carried a 20 s sleep and the
+harness killed the script during it — twice, once as a bare exec and
+once inside the cron agent turn, which then had to re-run the whole
+thing detached. A watchdog that dies on its own schedule is not a
+watchdog. The wait is 8 s and the tick now finishes in 10.
+
+**The CPU was counted wrong.** `ps -o time` reports only the **main
+thread**. The DRT has 48 threads:
+
+| measurement | value |
+|---|---|
+| `ps -o time` on the main thread | 09:23:05 |
+| the real sum over all threads | 33,785 s |
+| the delta over the window, by `ps` | **7 s** |
+| the delta over the window, summed | **115 s** |
+
+So the tick was reading about **6 % of the signal**. A busy 24-thread
+router could have read as "not working" and been relaunched. The sum
+now comes from `/proc/PID/task/*/stat` (fields 14 and 15) across every
+thread of every openroad process, in raw ticks, with the arithmetic in
+the gateway where there is no quoting to get wrong. It reads 169 now.
+
+**The colons were stripped, not converted.** `tr -d ':'` turns
+`09:08:36` into `090836`, so a delta across a minute boundary was wrong
+by 40,000 (100 instead of 60).
+
+And the completeness guard, added after a tick died mid-probe: a
+half-returned probe left `OPENROAD_COUNT` empty, and empty reads as
+"0 processes alive" — which would have fired the relaunch rule against
+a DRT that was running perfectly. The probe is now **all-or-nothing**:
+if any key is missing the tick says the state is UNKNOWN, prints
+`DO NOT RELAUNCH ANYTHING`, and writes no state line.
