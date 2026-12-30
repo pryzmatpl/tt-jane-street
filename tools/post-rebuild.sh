@@ -72,7 +72,7 @@ if [ ! -f "$NEWGDS" ]; then
   exit 1
 fi
 
-if [ -x "$REPO/tools/install-25ns-submission.sh" ]; then
+if [ -f "$REPO/tools/install-25ns-submission.sh" ]; then
   # The install script takes the source tree as its argument, so it
   # installs THIS run's bytes.  It used to have the first run's path
   # baked in, and the guard below refused to run it for any other run —
@@ -180,7 +180,7 @@ echo "  sha256   = $(sha256sum "$NEWGDS" | cut -d' ' -f1)"
 echo "  size    = $(stat -c%s "$NEWGDS") B"
 
 PRECHECK_LOG="$LOGDIR/precheck.log"
-if [ -x "$REPO/tools/run_precheck_on_release.sh" ]; then
+if [ -f "$REPO/tools/run_precheck_on_release.sh" ]; then
   echo "  -> running tools/run_precheck_on_release.sh detached"
   nohup setsid bash "$REPO/tools/run_precheck_on_release.sh" > "$PRECHECK_LOG" 2>&1 < /dev/null &
   echo "  -> poll: tail -f $PRECHECK_LOG"

@@ -124,7 +124,28 @@ the period is a free variable.
 
 Co-Authored-By: Jaisiu <agents@pryzm.at>" || echo "(nothing to commit)"
 
-git push origin master:main
+# THE PUSH REF WAS WRONG, AND IT SHIPPED THE OLD BYTES.
+#
+# This pushed `master:main`.  But `master` is a DIFFERENT branch from the
+# one the rebuild chain works on, and `master` still carried the OLD
+# submission -- the 17 ns baseline's GDS, digest b5d5a78d.  So the push
+# either refused (master was behind) or, worse, published a tree whose
+# submission/ was the 17 ns baseline while the CI checked the manifests
+# against those same old bytes and went green.  The rebuilt bytes were
+# committed on the feature branch and never reached main at all.
+#
+# The push must publish the branch that actually holds the rebuilt
+# submission -- the current HEAD -- and it must be a fast-forward, or the
+# push is refused rather than silently rewriting history.
+BRANCH="$(git branch --show-current)"
+if [ -z "$BRANCH" ]; then
+  echo "FAIL: detached HEAD -- refusing to guess the push ref" >&2
+  exit 1
+fi
+echo "  pushing $BRANCH -> main"
+git merge-base --is-ancestor origin/main HEAD \
+  || { echo "FAIL: origin/main is not an ancestor of HEAD -- refusing a non-fast-forward push" >&2; exit 1; }
+git push origin "$BRANCH":main
 echo
 echo "=== remote head ==="
 git ls-remote origin HEAD
