@@ -557,3 +557,38 @@ other side — the cron notices the file within 15 minutes and runs the
 chain itself. The watcher is the belt to that braces: it fires the
 moment the file appears rather than up to 15 minutes later, and it fires
 even if the cron is mid-run.
+
+## 17. Two timing facts corrected on the same day
+
+**The SA placer is fast, not slow.** route9 reached placer iteration 345
+in **13 minutes**, not the hour the earlier readings suggested. The
+progress curve:
+
+```
+iter=1   temp=1.000000  timing cost=1812  wirelen=1416931
+iter=50  temp=0.000321  timing cost=2431  wirelen=1334291
+iter=100 temp=0.000051  timing cost=1524  wirelen=1146476
+iter=150 temp=0.000020  timing cost=2591  wirelen= 797590
+iter=200 temp=0.000007  timing cost=1935  wirelen= 584899
+iter=250 temp=0.000001  timing cost= 740  wirelen= 541259
+iter=300 temp=0.000000  timing cost= 721  wirelen= 535114
+iter=345 temp=0.000000  timing cost= 720  wirelen= 534760
+```
+
+The wirelength falls by 2.6× and the timing cost by 2.5×, then both
+plateau — which is what a converged placement looks like. The earlier
+"the placer takes about an hour" belief came from reading route8's
+*stale* pid etime, and it was wrong.
+
+**magic-drc is slow, and that is normal.** Step 66 has been running
+19 minutes at 95.9 % CPU with `drc.magic.rpt` still 0 bytes. Magic's
+DRC loads the whole layout, computes the DRC style, and streams
+violations out at the end — the report file appears when the run
+finishes, not while it works. A 1.2 mm² die with 500 k+ shapes is a
+heavy DRC. The CPU number is the liveness signal; the file size is not.
+
+The general rule this re-confirms, now for the fourth time in this
+project: **a file's age or size is not a progress signal in an EDA
+tool.** The DRT writes its DEF at the end. Magic writes its DRC report
+at the end. The nextpnr log grows, but the placer's own iteration
+counter is the only measure of the placer's progress.
