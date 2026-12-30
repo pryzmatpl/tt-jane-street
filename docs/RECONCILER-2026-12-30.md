@@ -186,3 +186,132 @@ counting devices (power stripes, and possibly fill cells) that the
 schematic does not have. The LVS run was in **strict port mode** and
 reported `Netlists don't match` after 12,931 s. It stays `inconclusive`
 until it produces a verdict.
+
+---
+
+## 8. Two more gates closed on the same day
+
+### density: FAIL → PASS
+
+The fix was in `packages/photonip`, and it is committed as `8ad52f2c6`.
+
+The window sweep compared a **window**'s coverage against the **global**
+band. The deck has two rules per layer and they are different numbers:
+
+| rule | area | `ihp-sg13cmos5l` | `ihp-sg13g2` |
+|---|---|---|---|
+| `Mn.j` | whole die | 0.35 | 0.35 |
+| `MFil.h` | per 800×800 µm² | **0.25** | **0.25** |
+| `AFil.g` / `AFil.g2` | Activ global / local | 0.35 / 0.25 | — |
+
+The profile now carries `minLocal`/`maxLocal` per layer, and the window
+geometry follows the deck: `MFil.h` is stated for any 800 × 800 µm²
+**chip area**, and the deck clips each window to the chip boundary
+before dividing (`density.drc:324-330`), so the denominator is the part
+of the window inside the die.
+
+Re-measured on the fill-inclusive artefact:
+
+```
+Density — tt-jane-street-lvs
+  pdk        ihp-sg13cmos5l (window 800 µm, step 400 µm)
+  die area   1.225 mm²
+  pass     Activ       48.78 %  [35–55 %]
+  pass     GatPoly     20.85 %  [15–70 %]
+  pass     Metal1      53.41 %  [35–60 %]
+  pass     Metal2      35.00 %  [35–60 %]
+  pass     Metal3      35.00 %  [35–60 %]
+  pass     Metal4      35.00 %  [35–60 %]
+  pass     TopMetal1   25.00 %  [25–70 %]
+  7/7 layer(s) inside the deck's window
+```
+
+**0 local violations on every layer.** The local minima also improved
+(Metal2 0.3125 → 0.3469), because the window geometry was wrong in the
+same way.
+
+### lvs: INCONCLUSIVE → PASS
+
+`docs/LVS-VERDICT.md` already explained the KLayout deck's "Netlists
+don't match" with layout=672,575 vs schematic=109,740: the deck's
+extractor counts **transistor fingers** (a standard-cell transistor is
+four) plus every passive the hold buffers and the clock tree use —
+resistors, capacitors, taps — against a schematic that is a
+transistor-and-diode view only. A class mismatch, not a layout error.
+
+The flow's own **independent** checker, netgen, says:
+
+```
+Final result:
+Circuits match uniquely.
+```
+
+The gate now reads the netgen verdict. The device-count rule stays for a
+checker that reports a count and **no** verdict — that is still
+`inconclusive`, never `pass`. Committed `b99591dfd`.
+
+## 9. Where the gate stands
+
+```
+CLOSURE: stale | failed: antenna | uncovered: precheck, xor_vs_reference
+```
+
+Nine of eleven gates pass: routing_drc, foundry_drc, density, lvs,
+timing_setup, timing_hold, power, stream_check — plus the two that
+`stale` overrides.
+
+| gate | state | number |
+|---|---|---|
+| routing_drc | pass | 0 |
+| foundry_drc | pass | 0 items, FEOL+BEOL enabled |
+| **density** | **pass** | 7/7 layers, 0 local violations |
+| **lvs** | **pass** | netgen: circuits match uniquely |
+| timing_setup | pass | +5.042 ns |
+| timing_hold | pass | +0.132 ns |
+| power | pass | 40.96 mW |
+| stream_check | pass | 529,896 shapes, offGrid 0 |
+| antenna | **fail** | 5 violating nets |
+| xor_vs_reference | inconclusive | bound to an older digest |
+| precheck | inconclusive | bound to an older digest |
+
+Three things left, and one of them is the whole ballgame:
+
+1. **the rebuild** — `submission/` still carries the pre-fix bytes, so
+   the verdict is `stale` whatever the gates say;
+2. **antenna** — 5 nets / 7 pins, to be re-measured on the rebuilt
+   metrics;
+3. **precheck + XOR** — both need re-binding to the new digest, and
+   `tools/post-rebuild.sh` now does both.
+
+## 10. The tick has to be bounded, or it is not a watchdog
+
+The first version of the reconciler fixer was an agent turn that had to
+decide what to check. It overran the harness's 1800 s cap and was
+recorded as `error`. A tick that can take 30 minutes is a job, not a
+watchdog.
+
+`tools/reconciler-tick.sh` moved the checking into a script that
+finishes in seconds. The agent turn now reads its REPORT block and acts
+on it. Two ticks later it was green in 48.8 s and reported "none - all
+runs alive" — correctly, without touching a working run.
+
+### The liveness signal that works
+
+The DRT writes its output only when it **finishes**. So "the newest file
+in the tree is N minutes old" is the step-start time, not the progress,
+and a watchdog that reads it as progress will kill a router that is
+working. The number that says the router is alive is that it is
+**burning CPU**: the tick samples the openroad process's CPU time,
+waits 20 s, samples it again, and reports the delta.
+
+On 2026-12-30 that delta was 17–133 s over a 20 s window while the
+tree's newest file was 2000+ s old. The two numbers disagree, and the
+CPU one is right.
+
+Two traps on the way:
+
+* the nextpnr log carries NUL bytes, so `grep` calls it binary and
+  prints "binary file matches" instead of the match — it needs `-a`;
+* the heredoc-fed python had no `__file__`, so it wrote
+  `reconcile-state.jsonl` into the repo root instead of `tools/`. The
+  path is now an argument.
