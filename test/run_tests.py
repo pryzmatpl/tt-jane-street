@@ -138,13 +138,20 @@ def test_the_protocol_pins_are_numbered_the_way_the_chip_numbers_them():
 
 
 def test_the_protocol_specific_names_are_aliases():
-    """SPI and I2C programs name pins by their protocol role."""
-    assert jas.parse_pin("SCLK") == jas.parse_pin("TX0")
-    assert jas.parse_pin("MOSI") == jas.parse_pin("TX1")
+    """SPI and I2C programs name pins by their protocol role.
+
+    DATA is TX0 and CLOCK is TX1: the engine's OUT writes the level into
+    side-set bit 0 only, so a data bit can only land on pin 0, while the
+    side-set literal can drive the clock on pin 1 (see tools/jas.py,
+    ALIASES).  Keep this in step with test/test_jas.py, which was fixed
+    to the same mapping in e058dad.
+    """
+    assert jas.parse_pin("MOSI") == jas.parse_pin("TX0")
+    assert jas.parse_pin("SCLK") == jas.parse_pin("TX1")
     assert jas.parse_pin("MISO") == jas.parse_pin("RX0")
     assert jas.parse_pin("CS_N") == jas.parse_pin("TX2")
-    assert jas.parse_pin("SCL") == jas.parse_pin("TX0")
-    assert jas.parse_pin("SDA") == jas.parse_pin("TX1")
+    assert jas.parse_pin("SDA") == jas.parse_pin("TX0")
+    assert jas.parse_pin("SCL") == jas.parse_pin("TX1")
 
 
 def test_an_unknown_pin_is_refused():
