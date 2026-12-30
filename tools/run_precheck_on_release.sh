@@ -120,16 +120,24 @@ RUNNING_DIGEST=""
 if docker ps --filter name=precheck-js-run -q 2>/dev/null | grep -q .; then
   RUNNING_DIGEST="$(docker exec precheck-js-run sha256sum /work/gds/$TOP.gds 2>/dev/null | cut -d' ' -f1)"
 fi
+# KEEP_RUNNING is the flag that decides whether the deck is launched.
+# It is deliberately NOT derived from an empty RUNNING_DIGEST: "no
+# container" and "a container with the same digest" both leave
+# RUNNING_DIGEST empty, and collapsing them would make the same-digest
+# case fall through to the launch -- which kills the running deck.  That
+# is the exact bug this block exists to prevent, so the two cases are
+# kept apart with an explicit flag.
+KEEP_RUNNING=0
 if [ -n "$RUNNING_DIGEST" ] && [ "$RUNNING_DIGEST" = "$PRECHECK_DIGEST" ]; then
+  KEEP_RUNNING=1
   echo "  -> a precheck is ALREADY RUNNING on the same GDS digest ($PRECHECK_DIGEST)"
   echo "  -> LEAVING IT ALONE -- it is the evidence the closure gate is waiting for."
   echo "  -> poll: docker logs -f precheck-js-run   (the writer updates the transcript on exit)"
   echo "  (a precheck on a DIFFERENT digest would be stale and is replaced below)"
-  RUNNING_DIGEST=""
 elif [ -n "$RUNNING_DIGEST" ]; then
   echo "  -> a precheck is running on a STALE digest ($RUNNING_DIGEST != $PRECHECK_DIGEST) -- replacing it"
 fi
-if [ -z "$RUNNING_DIGEST" ]; then
+if [ "$KEEP_RUNNING" -eq 0 ]; then
   docker rm -f precheck-js-run >/dev/null 2>&1 || true
   docker run -d --name precheck-js-run \
     --network none \
