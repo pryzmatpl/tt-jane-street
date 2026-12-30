@@ -681,3 +681,77 @@ hour), and it fires long before nextpnr's 100-iteration ceiling.
 
 route9's router is computing, not hung: 7 CPU-seconds gained over an
 8-second window, one thread at 94 % of a core.
+
+## 21. The link that was missing: the gate reads the RELEASE tree, not the run's tree
+
+Reading `scripts/tt-jane-street-closure.mjs` and its config against
+what `post-rebuild.sh` actually does, the chain had a hole in it.
+
+The closure gate's evidence paths are:
+
+```
+closureGds  = release/tt_um_jane_street/gds/tt_um_jane_street.gds
+routing_drc = release/tt_um_jane_street/metrics.json   (route__drc_errors)
+antenna     = release/tt_um_jane_street/metrics.json   (antenna__violating__nets)
+timing_*    = release/tt_um_jane_street/metrics.json   (timing__setup_vio__count, ...)
+```
+
+**The release tree.** Not the run's tree. And `post-rebuild.sh` had no
+step that put the rebuilt artefacts there — it installed into
+`submission/` (which is a different tree, and a different purpose) and
+re-ran the decks against the new GDS, but never made the new GDS and
+the new metrics BE the closure's.
+
+So the gate would have kept reporting the **old** build's numbers —
+antenna 5 nets / 7 pins, `timing__setup__ws` 5.042 ns, the old digest —
+no matter how many decks were re-run. The rebuild would have succeeded
+and the gate would not have moved. That is a silent no-op, and it is
+the kind of failure that looks like success.
+
+### The XOR binding, and why it was inconclusive with zero differences
+
+`evalXor` in the gate does this:
+
+```js
+const d = sha256File(boundPath);
+if (d !== ctx.closure.sha256) {
+  return inconclusive(id, gate.file,
+    `0 differences, but the compared stream-out (${d.slice(0,8)}...) is not the closure GDS`);
+}
+```
+
+The bound artefact is `tt-jane-street/runs/wokwi/final/gds/...`:
+
+```
+release closure GDS   776e4e4d...
+XOR bound GDS          968d4d20...
+```
+
+**Different.** So the XOR was `inconclusive` — not because the two
+stream-outs disagreed (they did not: 0 differences across 19 layers),
+but because the comparison was a statement about a **different layout**
+than the one being certified. A gate that cannot tell the difference
+between "the comparison failed" and "the comparison was of something
+else" is not a gate.
+
+### The fix, in two places
+
+**`post-rebuild.sh` step 4b — promote into the release tree.** It copies
+the rebuilt GDS, metrics, LEF and netlist into
+`release/tt_um_jane_street/`, keeps the previous GDS as
+`*.gds.pre-rebuild-<stamp>`, prints the old and new digests, and prints
+the rebuilt metrics so the change is visible in the log. It runs
+**before** the gate is re-derived, because the gate reads that tree.
+
+**`post-rebuild.sh` step 2 — install the rebuilt comparison.** The gate
+reads one file (`runs/wokwi/64-klayout-xor/xor.xml`) and binds it by
+digest, so the rebuilt run's own comparison has to be the file there.
+
+The rebuilt run's `60-klayout-streamout` is byte-identical to its own
+`final/gds` — verified on the old run (`968d4d20` == `968d4d20`) — which
+is exactly why the rebuilt comparison binds: the artefact the gate
+digsests and the artefact it certifies are the same bytes.
+
+The workspace is shared between the host and the gateway (the release
+GDS has the same digest `776e4e4d` on both), so the host-side script
+can promote and the gateway-side gate can read.

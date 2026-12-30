@@ -105,6 +105,31 @@ exec(open('/nix/store/c71pi327p8z322294z4kv2bj3pcrdaj2-python3-3.14.10-env/lib/p
   echo "     $NEWGDS"
   echo "     sha256 $(sha256sum "$XOR_B" | cut -d' ' -f1)"
   echo "     vs   sha256 $(sha256sum "$NEWGDS" | cut -d' ' -f1)"
+  #
+  # The gate's XOR gate reads ONE file and binds it by digest:
+  #   file        = tt-jane-street/runs/wokwi/64-klayout-xor/xor.xml
+  #   xorBindsGds = tt-jane-street/runs/wokwi/final/gds/tt_um_jane_street.gds
+  # and the binding only passes when the bound artefact's digest EQUALS
+  # the closure GDS's digest.  On the old build those were 968d4d20 and
+  # 776e4e4d -- different -- so the XOR was `inconclusive` even with 0
+  # differences, because it was a statement about a different layout.
+  #
+  # So the rebuilt run's own comparison and the rebuilt run's own final
+  # GDS have to be the ones the gate reads.  The rebuilt run's 60
+  # stream-out IS byte-identical to its final GDS (verified on the old
+  # run: 968d4d20 == 968d4d20), which is why the rebuilt comparison
+  # binds.
+  echo "  -> installing the rebuilt comparison into the gate's path"
+  XOR_GATE_DIR="$REPO/runs/wokwi"
+  if [ -d "$XOR_GATE_DIR" ]; then
+    mkdir -p "$XOR_GATE_DIR/64-klayout-xor"
+    cp -n "$XOR_GATE_DIR/64-klayout-xor/xor.xml" \
+         "$XOR_GATE_DIR/64-klayout-xor/xor.xml.pre-rebuild-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+    cp "$XOR_OUT/xor.xml" "$XOR_GATE_DIR/64-klayout-xor/xor.xml" && echo "     copied the rebuilt result"
+    echo "     differences = $(grep -c '<item>' "$XOR_GATE_DIR/64-klayout-xor/xor.xml" 2>/dev/null || echo 0)"
+  else
+    echo "     SKIP: no $XOR_GATE_DIR"
+  fi
 else
   echo "  SKIP: this run has no 59/60 stream-out pair (the XOR needs both)"
 fi
@@ -136,6 +161,51 @@ echo "  by the photonip tapeout tooling.  Re-run them against $NEWGDS"
 echo "  and copy the results back into"
 echo "  $WS/tt-jane-street-lvs/harden/tapeout/ before the closure gate"
 echo "  can read them."
+
+echo
+echo "=== 4b. PROMOTE the rebuilt artefacts into the release tree ==="
+#
+# THE LINK THAT WAS MISSING.  The closure gate does not read the run's
+# tree -- it reads the RELEASE tree:
+#
+#   closureGds  = release/tt_um_jane_street/gds/tt_um_jane_street.gds
+#   routing_drc = release/tt_um_jane_street/metrics.json
+#   timing_*    = release/tt_um_jane_street/metrics.json
+#   antenna     = release/tt_um_jane_street/metrics.json
+#
+# So re-running the decks on the new GDS changes nothing until the new
+# GDS and the new metrics ARE the release tree's.  Without this step the
+# gate would keep reporting the OLD build's numbers (antenna 5 nets, the
+# old digest) no matter how many decks were re-run.
+#
+# The release tree is the submission, so this step is also the moment
+# `submission_stale` can become false.  It is deliberately the LAST
+# mutating step before the gate is re-derived.
+RELEASE="$WS/release/tt_um_jane_street"
+echo "  release tree = $RELEASE"
+if [ -d "$RELEASE" ]; then
+  echo "  old closure GDS sha256 = $(sha256sum "$RELEASE/gds/$TOP.gds" 2>/dev/null | cut -d' ' -f1)"
+  mkdir -p "$RELEASE/gds" "$RELEASE/lef" "$RELEASE/netlist"
+  # Keep the previous release GDS so the change is auditable.
+  if [ -f "$RELEASE/gds/$TOP.gds" ]; then
+    cp -n "$RELEASE/gds/$TOP.gds" "$RELEASE/gds/$TOP.gds.prev-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+  fi
+  cp "$RUN/final/gds/$TOP.gds"   "$RELEASE/gds/$TOP.gds"   && echo "  copied the rebuilt GDS"
+  cp "$RUN/final/metrics.json"   "$RELEASE/metrics.json"   && echo "  copied the rebuilt metrics"
+  [ -f "$RUN/final/lef/$TOP.lef" ] && cp "$RUN/final/lef/$TOP.lef" "$RELEASE/lef/$TOP.lef"
+  [ -f "$RUN/final/pnl/$TOP.pnl.v" ] && cp "$RUN/final/pnl/$TOP.pnl.v" "$RELEASE/netlist/$TOP.nl.v"
+  echo "  new closure GDS sha256 = $(sha256sum "$RELEASE/gds/$TOP.gds" | cut -d' ' -f1)"
+  echo "  the rebuilt metrics now read:"
+  python3 - "$RELEASE/metrics.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+for k in ("route__drc_errors", "antenna__violating__nets", "antenna__violating__pins",
+          "timing__setup_vio__count", "timing__setup__ws", "timing__hold__ws", "power__total"):
+    print(f"    {k} = {m.get(k, '<unset>')}")
+PY
+else
+  echo "  SKIP: no release tree at $RELEASE"
+fi
 
 echo
 echo "=== 5. re-derive the closure gate ==="
