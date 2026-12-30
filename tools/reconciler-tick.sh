@@ -422,6 +422,12 @@ cat <<'GUIDE'
 - If DRT_FINAL=0 and no openroad/librelane process is alive  -> the probe DRT
   is dead.  Relaunch with the resume command in the prompt (librelane image,
   -i runs/wokwi/45-openroad-stamidpnr-3/state_out.json).
+  BUT NOT WHEN CONV_FINAL=1: the t25ns DRT is the PROBE (MAX_FANOUT_
+  CONSTRAINT=10), and per docs/BUILD-COMPLETES.md it does NOT converge --
+  it burns half the machine forever.  Once the CONVERGING run has produced
+  final/metrics.json, the probe DRT has no value and must be left stopped,
+  because the cores it holds are what the FPGA route needs.  Do not
+  relaunch it.
 - If FPGA_DIVERGING=YES  -> router2 is DIVERGING, not converging.  This is
   what killed route5: overused 1392 at iter 34, then 12930 by iter 99, where
   the 100-iteration ceiling ended it with NO .fasm.  Kill it and start ONE
