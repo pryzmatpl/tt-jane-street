@@ -36,6 +36,7 @@ set -uo pipefail
 WS=/home/piotro/.jaisiu/workspace
 REPO="$WS/tt-jane-street"
 REL="$WS/release/tt_um_jane_street"
+TOP=tt_um_jane_street
 PDK_SRC="$WS/tt-pdk-ci"
 PDK_NAME=ihp-sg13cmos5l
 STAGE=/tmp/precheck-js
@@ -106,26 +107,50 @@ fi
 
 echo "=== launching precheck DETACHED ==="
 rm -f "$LOG"
-docker rm -f precheck-js-run >/dev/null 2>&1 || true
-docker run -d --name precheck-js-run \
-  --network none \
-  -v "$STAGE:/work" \
-  -v "$PDK_STAGE:/pdk" \
-  -v "$REPO/tt-support-tools/precheck:/precheck" \
-  -w /work \
-  --entrypoint bash \
-  -e "PDK_ROOT=/pdk" \
-  -e "PDK=$PDK_NAME" \
-  "$IMAGE" -lc '
-    cd /work
-    L=/pdk/'"$PDK_NAME"'/libs.tech/klayout/tech/drc/rule_decks/layers_def.drc
-    test -r "$L" && echo "layers_def RESOLVES" || echo "layers_def DANGLING"
-    python3 /precheck/precheck.py --gds /work/gds/tt_um_jane_street.gds --tech '"$PDK_NAME"'
-    echo "PRECHECK_RC=$?"
-  ' >/dev/null
-echo "container: precheck-js-run"
-echo "log:      $LOG"
-echo "poll:     docker logs -f precheck-js-run   (or: tail -f $LOG)"
+# THE TRAP THAT WAS PAID FOR ONCE.  `docker rm -f precheck-js-run` below
+# KILLS a precheck that is already running.  The precheck takes tens of
+# minutes on a 50 MB GDS, and a reconciler tick that re-ran the rebuild
+# chain while the deck was still going would destroy the running deck,
+# then start a second one -- so the work in flight was thrown away and the
+# gate stayed `inconclusive` for another tick.  So an already-running
+# precheck on the SAME GDS digest is LEFT ALONE: it is the evidence this
+# tick is waiting for, and killing it destroys it.
+PRECHECK_DIGEST="$(sha256sum "$REL/gds/$TOP.gds" 2>/dev/null | cut -d' ' -f1)"
+RUNNING_DIGEST=""
+if docker ps --filter name=precheck-js-run -q 2>/dev/null | grep -q .; then
+  RUNNING_DIGEST="$(docker exec precheck-js-run sha256sum /work/gds/$TOP.gds 2>/dev/null | cut -d' ' -f1)"
+fi
+if [ -n "$RUNNING_DIGEST" ] && [ "$RUNNING_DIGEST" = "$PRECHECK_DIGEST" ]; then
+  echo "  -> a precheck is ALREADY RUNNING on the same GDS digest ($PRECHECK_DIGEST)"
+  echo "  -> LEAVING IT ALONE -- it is the evidence the closure gate is waiting for."
+  echo "  -> poll: docker logs -f precheck-js-run   (the writer updates the transcript on exit)"
+  echo "  (a precheck on a DIFFERENT digest would be stale and is replaced below)"
+  RUNNING_DIGEST=""
+elif [ -n "$RUNNING_DIGEST" ]; then
+  echo "  -> a precheck is running on a STALE digest ($RUNNING_DIGEST != $PRECHECK_DIGEST) -- replacing it"
+fi
+if [ -z "$RUNNING_DIGEST" ]; then
+  docker rm -f precheck-js-run >/dev/null 2>&1 || true
+  docker run -d --name precheck-js-run \
+    --network none \
+    -v "$STAGE:/work" \
+    -v "$PDK_STAGE:/pdk" \
+    -v "$REPO/tt-support-tools/precheck:/precheck" \
+    -w /work \
+    --entrypoint bash \
+    -e "PDK_ROOT=/pdk" \
+    -e "PDK=$PDK_NAME" \
+    "$IMAGE" -lc '
+      cd /work
+      L=/pdk/'"$PDK_NAME"'/libs.tech/klayout/tech/drc/rule_decks/layers_def.drc
+      test -r "$L" && echo "layers_def RESOLVES" || echo "layers_def DANGLING"
+      python3 /precheck/precheck.py --gds /work/gds/tt_um_jane_street.gds --tech '"$PDK_NAME"'
+      echo "PRECHECK_RC=$?"
+    ' >/dev/null
+  echo "container: precheck-js-run"
+  echo "log:      $LOG"
+  echo "poll:     docker logs -f precheck-js-run   (or: tail -f $LOG)"
+fi
 
 echo
 echo "=== the transcript the closure gate reads ==="

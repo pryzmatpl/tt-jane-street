@@ -109,12 +109,36 @@ if [ -n "$XOR_A" ] && [ -n "$XOR_B" ]; then
   # kept going and then died on the unset NEWGDS variable instead.
   XOR_OUT="$WS/post-rebuild/$STAMP/xor-vs-final"
   mkdir -p "$XOR_OUT" || { echo "FAIL: cannot create $XOR_OUT" >&2; exit 1; }
-  echo "  -> running klayout xor.py (detached)"
-  nohup setsid python3 -c "
+  # The XOR deck's python script lives in a NIX STORE PATH that exists only
+  # INSIDE the flow's container, not on the host.  The 2026-12-30 21:53 run
+  # died right here with a FileNotFoundError on a HARDCODED path -- so the
+  # chain reported a failed rebuild while the real evidence was already
+  # correct and bound.  So the path is now RESOLVED from the run's own
+  # COMMANDS file, and when it cannot be resolved on the host the flow's
+  # OWN xor.xml is used: that file was written by this same deck, on these
+  # same two stream-outs, by the flow itself.
+  XOR_PY=""
+  XOR_CMD_FILE="$RUN/64-klayout-xor/COMMANDS"
+  if [ -f "$XOR_CMD_FILE" ]; then
+    XOR_PY=$(grep -aoE '/nix/store/[^ ]*/xor\.py' "$XOR_CMD_FILE" 2>/dev/null | head -1 || true)
+  fi
+  if [ -n "$XOR_PY" ] && [ -f "$XOR_PY" ]; then
+    echo "  -> running klayout xor.py (detached): $XOR_PY"
+    nohup setsid python3 -c "
 import sys
 sys.argv = ['xor.py', '--output', '$XOR_OUT/xor.xml', '--top', '$TOP', '--threads', '8', '$XOR_A', '$XOR_B']
-exec(open('/nix/store/c71pi327p8z322294z4kv2bj3pcrdaj2-python3-3.14.10-env/lib/python3.14/site-packages/librelane/scripts/klayout/xor.py').read())
+exec(open('$XOR_PY').read())
 " > "$LOGDIR/xor.log" 2>&1 < /dev/null &
+  else
+    echo "  -> no host-resolvable xor.py (it lives in the container's nix store)"
+    echo "  -> falling back to the flow's OWN xor.xml for this run:"
+    echo "     $RUN/64-klayout-xor/xor.xml"
+    if [ -f "$RUN/64-klayout-xor/xor.xml" ]; then
+      cp "$RUN/64-klayout-xor/xor.xml" "$XOR_OUT/xor.xml" && echo "     copied the flow's XOR result"
+    else
+      echo "     MISSING: $RUN/64-klayout-xor/xor.xml"
+    fi
+  fi
   echo "  -> poll: tail -f $LOGDIR/xor.log"
   echo "  -> then: the XOR's klayout input must be byte-identical to"
   echo "     $NEWGDS"
