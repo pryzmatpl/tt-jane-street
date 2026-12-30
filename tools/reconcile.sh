@@ -67,21 +67,66 @@ def sh(cmd):
 # diverged and was killed, route3 carries --router2-cong-mult 1.3), and
 # hard-coding one of them is how this monitor went wrong the first time.
 # Pick the most recently MODIFIED nextpnr.log, and say which one it is.
-_route = ""
-_best = -1
+#
+# TWO PLACES, NOT ONE.  The router was relaunched with its log redirected to
+# ~/jane-route<N>-logs/route<N>-nextpnr.log, so the logs inside
+# BUILD/route<N>/ were STALE copies from earlier runs.  The probe read the
+# stale one and reported "iter=99, frozen since 2026-12-29" while two
+# live routers were running and writing to the other directory.  So the
+# candidate set is the union of both, and the newest wins.
+_candidates = []
+
+
+def _collect(logpath, routename):
+    try:
+        if os.path.isfile(logpath):
+            _candidates.append((os.path.getmtime(logpath), routename, logpath))
+    except Exception:
+        pass
+
+
 try:
     for name in sorted(os.listdir(BUILD)):
         if not name.startswith("route"):
             continue
-        lg = os.path.join(BUILD, name, "nextpnr.log")
-        if os.path.isfile(lg):
-            age = os.path.getmtime(lg)
-            if age > _best:
-                _best = age
-                _route = name
+        _collect(os.path.join(BUILD, name, "nextpnr.log"), name)
 except Exception:
     pass
+try:
+    _home = os.path.expanduser("~")
+    for d in sorted(os.listdir(_home)):
+        if not (d.startswith("jane-route") and d.endswith("-logs")):
+            continue
+        _ld = os.path.join(_home, d)
+        if not os.path.isdir(_ld):
+            continue
+        for lg in sorted(os.listdir(_ld)):
+            if lg.endswith(".log"):
+                # ~/jane-route8-logs/route8-nextpnr.log -> the route is
+                # "route8", so the fasm/bit lookups still resolve to a
+                # directory inside BUILD.
+                _rn = lg.split("-nextpnr")[0]
+                if not _rn.startswith("route"):
+                    _rn = d.replace("jane-", "").replace("-logs", "")
+                _collect(os.path.join(_ld, lg), _rn)
+except Exception:
+    pass
+
+_route = ""
+_best = -1
+_route_log = ""
+for _mtime, _rname, _lpath in _candidates:
+    if _mtime > _best:
+        _best = _mtime
+        _route = _rname
+        _route_log = _lpath
 ROUTE = os.path.join(BUILD, _route) if _route else os.path.join(BUILD, "route3")
+
+# A live process whose log has not moved for 15 minutes is STUCK, not busy.
+# This is the signal that was missing: two routers sat at iter=27 burning
+# 100 % CPU each for hours and the probe reported them as "alive".
+_now = __import__("time").time()
+_log_age_s = int(_now - _best) if _best > 0 else None
 
 d = {
     # Which artefact this tick describes.  The clock period is part of
@@ -94,9 +139,14 @@ d = {
     # running the pgrep itself, so it counted a phantom process extra.
     "pnr_alive": len(sh("ps -eo cmd | grep 'oxc7/libexec/nextpnr' | grep -v grep").splitlines()),
     "route": _route,
-    "fasm": os.path.isfile(os.path.join(ROUTE, "jane.fasm")),
+    "route_log": _route_log,
+    "route_log_age_s": _log_age_s,
+    "fasm": os.path.isfile(os.path.join(ROUTE, "jane.fasm")) or any(
+        os.path.isfile(os.path.join(BUILD, n, "jane.fasm"))
+        for n in os.listdir(BUILD) if n.startswith("route")
+    ) if os.path.isdir(BUILD) else False,
     "bit": os.path.isfile(os.path.join(BUILD, "jane.bit")),
-    "router_iter": sh("tail -1 %s/nextpnr.log 2>/dev/null" % ROUTE)[-120:],
+    "router_iter": sh("tail -1 %s 2>/dev/null" % _route_log)[-120:] if _route_log else "",
 }
 if d["final"]:
     try:
@@ -141,10 +191,25 @@ except Exception:
 
 # The rebuild: the isolated 25 ns copy, with the fixed RTL, re-running
 # the same flow.  It is the only thing that can make submission/ honest.
+#
+# TWO TREES, NOT ONE.  The live DRT runs in `.../t25ns/src/runs/wokwi`
+# (the resume containers mount t25ns and LibreLane writes under src/),
+# while the step chain and the resume input live in
+# `.../t25ns/runs/wokwi`.  Watching only the second one is how the probe
+# reported "rebuild_step 46, rebuild_alive 0" for 88 ticks while a DRT
+# was demonstrably running (2026-12-30): the live tree was invisible to
+# it and the liveness test grepped for a wrapper name the resume
+# containers no longer use.
 REBUILD = "/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi"
+REBUILD_LIVE = "/home/piotro/.jaisiu/flow-reruns/t25ns/src/runs/wokwi"
 _steps = []
 try:
     _steps = sorted(n for n in os.listdir(REBUILD) if n[0].isdigit())
+except Exception:
+    pass
+_live_steps = []
+try:
+    _live_steps = sorted(n for n in os.listdir(REBUILD_LIVE) if n[0].isdigit())
 except Exception:
     pass
 _rebuilt = os.path.isfile(os.path.join(REBUILD, "final", "metrics.json"))
@@ -158,8 +223,30 @@ d["rtl_mtime"] = (_rtl_m and __import__("datetime").datetime.utcfromtimestamp(_r
 d["submission_stale"] = bool(_fix and _sub_m and _rtl_m and _sub_m < _rtl_m)
 d["rebuild_step"] = _steps[-1] if _steps else None
 d["rebuild_steps"] = len(_steps)
+d["rebuild_live_step"] = _live_steps[-1] if _live_steps else None
+d["rebuild_live_steps"] = len(_live_steps)
 d["rebuild_final"] = _rebuilt
-d["rebuild_alive"] = len(sh("ps -eo cmd | grep run_ci_like_runner | grep -v grep").splitlines())
+# LIVENESS.  The old test grepped for `run_ci_like_runner`, the wrapper
+# name the ORIGINAL launcher used.  Every later resume container runs
+# `python3 -m librelane ...` instead, so the grep matched NOTHING and
+# reported rebuild_alive=0 while a DRT was burning 1500 % CPU.  Count
+# the things that actually run the flow: an openroad process, a
+# librelane process, or the run_ci_like_runner wrapper.
+_alive = len(sh("ps -eo cmd | grep -E 'openroad|librelane|run_ci_like_runner' | grep -v grep").splitlines())
+d["rebuild_alive"] = _alive
+# The DRT step log is the honest progress signal: a running DRT writes
+# into it.  0 bytes for a long time means it is stuck, not busy.
+_drt_log = ""
+for _d in sorted(os.listdir(REBUILD_LIVE), reverse=True) if os.path.isdir(REBUILD_LIVE) else []:
+    _p = os.path.join(REBUILD_LIVE, _d, "openroad-detailedrouting.log")
+    if os.path.isfile(_p):
+        _drt_log = _p
+        break
+d["rebuild_drt_log"] = _drt_log
+d["rebuild_drt_log_bytes"] = os.path.getsize(_drt_log) if _drt_log else 0
+d["rebuild_drt_log_mtime"] = (
+    __import__("datetime").datetime.utcfromtimestamp(os.path.getmtime(_drt_log)).strftime("%Y-%m-%dT%H:%M:%SZ")
+) if _drt_log else None
 if _rebuilt:
     try:
         _rm = json.load(open(os.path.join(REBUILD, "final", "metrics.json")))
