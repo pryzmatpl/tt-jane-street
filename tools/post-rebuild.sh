@@ -73,7 +73,44 @@ else
 fi
 
 echo
-echo "=== 2. the precheck, on the NEW gds, detached (it is slow) ==="
+echo "=== 2. the XOR, bound to THIS run ==="
+# The XOR compares the MAGIC stream-out against the KLAYOUT stream-out of
+# the SAME run.  Those are two independent writers of one layout: a
+# layout only one tool can write is a layout with a tool-dependent shape.
+#
+# The gate is `inconclusive` when the XOR is not bound to the closure
+# bytes, and the reason it was on 2026-12-30 is that the XOR named
+# 60-klayout-streamout, which is byte-identical to a DIFFERENT run's
+# final GDS (968d4d20) than the closure GDS (776e4e4d).
+#
+# So the XOR has to be re-run on the rebuilt run's own two stream-outs,
+# and the result has to be checked against the rebuilt run's final GDS.
+XOR_STEPS="$RUN/../.."
+XOR_SRC="$RUN"
+XOR_A=$(find "$XOR_SRC" -maxdepth 3 -path "*59-magic-streamout*" -name "*.gds" 2>/dev/null | head -1)
+XOR_B=$(find "$XOR_SRC" -maxdepth 3 -path "*60-klayout-streamout*" -name "*.gds" 2>/dev/null | head -1)
+echo "  magic   = ${XOR_A:-<not found>}"
+echo "  klayout = ${XOR_B:-<not found>}"
+if [ -n "$XOR_A" ] && [ -n "$XOR_B" ]; then
+  XOR_OUT="$RUN/../xor-vs-final"
+  mkdir -p "$XOR_OUT"
+  echo "  -> running klayout xor.py (detached)"
+  nohup setsid python3 -c "
+import sys
+sys.argv = ['xor.py', '--output', '$XOR_OUT/xor.xml', '--top', '$TOP', '--threads', '8', '$XOR_A', '$XOR_B']
+exec(open('/nix/store/c71pi327p8z322294z4kv2bj3pcrdaj2-python3-3.14.10-env/lib/python3.14/site-packages/librelane/scripts/klayout/xor.py').read())
+" > "$LOGDIR/xor.log" 2>&1 < /dev/null &
+  echo "  -> poll: tail -f $LOGDIR/xor.log"
+  echo "  -> then: the XOR's klayout input must be byte-identical to"
+  echo "     $NEWGDS"
+  echo "     sha256 $(sha256sum "$XOR_B" | cut -d' ' -f1)"
+  echo "     vs   sha256 $(sha256sum "$NEWGDS" | cut -d' ' -f1)"
+else
+  echo "  SKIP: this run has no 59/60 stream-out pair (the XOR needs both)"
+fi
+
+echo
+echo "=== 3. the precheck, on the NEW gds, detached (it is slow) ==="
 NEWGDS="$RUN/final/gds/$TOP.gds"
 if [ ! -f "$NEWGDS" ]; then
   echo "FAIL: no GDS at $NEWGDS" >&2
@@ -93,7 +130,7 @@ else
 fi
 
 echo
-echo "=== 3. the signoff decks on the NEW gds (DRC + density + LVS) ==="
+echo "=== 4. the signoff decks on the NEW gds (DRC + density + LVS) ==="
 echo "  These live in tt-jane-street-lvs/harden/tapeout and are produced"
 echo "  by the photonip tapeout tooling.  Re-run them against $NEWGDS"
 echo "  and copy the results back into"
@@ -101,7 +138,7 @@ echo "  $WS/tt-jane-street-lvs/harden/tapeout/ before the closure gate"
 echo "  can read them."
 
 echo
-echo "=== 4. re-derive the closure gate ==="
+echo "=== 5. re-derive the closure gate ==="
 OUT=$WS/closure-runs/post-rebuild-$STAMP
 if [ -f "$JREPO/scripts/tt-jane-street-closure.mjs" ]; then
   node "$JREPO/scripts/tt-jane-street-closure.mjs" \
