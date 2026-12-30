@@ -59,15 +59,26 @@ PY
 
 echo
 echo "=== 1. install the rebuilt bytes into submission/ ==="
+# The rebuilt GDS and metrics are named HERE, before anything that might
+# fail, so every later step can print and compare them.  They used to be
+# defined 70 lines further down, which meant the XOR step referenced an
+# UNSET variable under `set -u` and the whole chain died before it reached
+# the promotion.  A chain that dies before the promotion is a no-op that
+# looks like a run.
+NEWGDS="$RUN/final/gds/$TOP.gds"
+NEWMETRICS="$RUN/final/metrics.json"
+if [ ! -f "$NEWGDS" ]; then
+  echo "FAIL: no GDS at $NEWGDS" >&2
+  exit 1
+fi
+
 if [ -x "$REPO/tools/install-25ns-submission.sh" ]; then
-  # The script has the source path baked in; run it as-is only when it
-  # points at THIS run.
-  if grep -q "$RUN" "$REPO/tools/install-25ns-submission.sh" 2>/dev/null; then
-    bash "$REPO/tools/install-25ns-submission.sh" 2>&1 | tee "$LOGDIR/install.log"
-  else
-    echo "SKIP: install-25ns-submission.sh does not reference $RUN"
-    echo "      (edit its SRC= line, or copy the artefacts by hand)"
-  fi
+  # The install script takes the source tree as its argument, so it
+  # installs THIS run's bytes.  It used to have the first run's path
+  # baked in, and the guard below refused to run it for any other run —
+  # so the submission kept the old bytes while the chain reported a
+  # successful rebuild.
+  bash "$REPO/tools/install-25ns-submission.sh" "$RUN/final" 2>&1 | tee "$LOGDIR/install.log"
 else
   echo "SKIP: no install script"
 fi
@@ -92,8 +103,12 @@ XOR_B=$(find "$XOR_SRC" -maxdepth 3 -path "*60-klayout-streamout*" -name "*.gds"
 echo "  magic   = ${XOR_A:-<not found>}"
 echo "  klayout = ${XOR_B:-<not found>}"
 if [ -n "$XOR_A" ] && [ -n "$XOR_B" ]; then
-  XOR_OUT="$RUN/../xor-vs-final"
-  mkdir -p "$XOR_OUT"
+  # The XOR output must go somewhere WRITABLE.  The run tree is owned by
+  # root (the flow runs in a container), so writing next to it fails with
+  # "Permission denied" — and because the mkdir was not guarded, the chain
+  # kept going and then died on the unset NEWGDS variable instead.
+  XOR_OUT="$WS/post-rebuild/$STAMP/xor-vs-final"
+  mkdir -p "$XOR_OUT" || { echo "FAIL: cannot create $XOR_OUT" >&2; exit 1; }
   echo "  -> running klayout xor.py (detached)"
   nohup setsid python3 -c "
 import sys
@@ -136,11 +151,6 @@ fi
 
 echo
 echo "=== 3. the precheck, on the NEW gds, detached (it is slow) ==="
-NEWGDS="$RUN/final/gds/$TOP.gds"
-if [ ! -f "$NEWGDS" ]; then
-  echo "FAIL: no GDS at $NEWGDS" >&2
-  exit 1
-fi
 echo "  gds      = $NEWGDS"
 echo "  sha256   = $(sha256sum "$NEWGDS" | cut -d' ' -f1)"
 echo "  size    = $(stat -c%s "$NEWGDS") B"
@@ -205,6 +215,41 @@ for k in ("route__drc_errors", "antenna__violating__nets", "antenna__violating__
 PY
 else
   echo "  SKIP: no release tree at $RELEASE"
+fi
+
+echo
+echo "=== 4c. install THIS run's gate evidence into the gate's paths ==="
+#
+# The closure gate reads three artefacts from the OLD run's tree:
+#
+#   lvs             = tt-jane-street/runs/wokwi/72-netgen-lvs/netgen-lvs.log
+#   xor_vs_reference= tt-jane-street/runs/wokwi/64-klayout-xor/xor.xml
+#   (and the foundry decks from tt-jane-street-lvs/harden/tapeout/)
+#
+# Those are the paths of the FIRST run.  A rebuilt GDS invalidates all of
+# them: the gate would then judge the NEW closure bytes with the OLD run's
+# evidence, which is exactly the "a deck run on a different GDS digest is
+# inconclusive" rule -- and would report `inconclusive` even when the new
+# run's own evidence is clean.
+#
+# So the rebuilt run's own evidence is installed into the gate's paths,
+# with the previous file kept under a .pre-rebuild-<stamp> suffix so the
+# change is auditable.
+GATE_RUNS="$REPO/runs/wokwi"
+if [ -d "$GATE_RUNS" ]; then
+  for rel in 72-netgen-lvs/netgen-lvs.log 64-klayout-xor/xor.xml; do
+    src="$RUN/$rel"
+    dst="$GATE_RUNS/$rel"
+    if [ -f "$src" ]; then
+      mkdir -p "$(dirname "$dst")"
+      [ -f "$dst" ] && cp -n "$dst" "$dst.pre-rebuild-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
+      cp "$src" "$dst" && echo "  installed $rel ($(stat -c%s "$dst") B)"
+    else
+      echo "  SKIP: $rel not in this run"
+    fi
+  done
+else
+  echo "  SKIP: no $GATE_RUNS"
 fi
 
 echo

@@ -14,7 +14,12 @@
 set -uo pipefail
 
 REPO=/home/piotro/.jaisiu/workspace/tt-jane-street
-SRC=/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi/final
+# The source is the run's own `final/` tree.  It used to be hard-coded to
+# the FIRST run's path, so every later run had to edit this file by hand
+# and a mismatch silently SKIPPED the install in post-rebuild.sh.  The
+# path can now be overridden on the command line; the default is the
+# first run, so the script still works standalone.
+SRC=${1:-/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi/final}
 TOP=tt_um_jane_street
 
 echo "=== source artefacts ==="
@@ -25,12 +30,17 @@ done
 
 echo
 echo "=== the measured gate, read from the source metrics ==="
-python3 - <<'PY'
+# The metrics path is read from $SRC too, so the gate is measured on the
+# SAME bytes that are about to be installed.  It used to be a second
+# hard-coded path, which meant the gate could be measured on one run's
+# metrics while a different run's bytes were installed.
+python3 - "$SRC/metrics.json" <<'PY'
 import json, sys
-m = json.load(open("/home/piotro/.jaisiu/flow-reruns/t25ns/runs/wokwi/final/metrics.json"))
+m = json.load(open(sys.argv[1]))
 setup = m.get("timing__setup_vio__count__corner:nom_slow_1p08V_125C")
 hold  = m.get("timing__hold_vio__count")
 drc   = m.get("route__drc_errors")
+print("  metrics                 =", sys.argv[1])
 print("  setup violations (slow) =", setup)
 print("  hold violations          =", hold)
 print("  route DRC errors         =", drc)
