@@ -92,6 +92,19 @@ try:
         _collect(os.path.join(BUILD, name, "nextpnr.log"), name)
 except Exception:
     pass
+# AND THE TOP-LEVEL BUILD LOG.  `fpga/build.sh` writes the CURRENT build's
+# router log to BUILD/nextpnr.log -- it is not under a route<N>/ directory,
+# because it is not a numbered route attempt.  The candidate set above
+# therefore never saw it, and the probe reported the OLDEST route (route11,
+# which finished long ago) while the LIVE build was running in plain sight.
+# The newest-wins rule then picked route11 and reported "fpga_iter=done,
+# overused=0" -- a FINISHED run -- while a router was actively burning a
+# core.  That is the worst possible reading: a stale PASS presented as the
+# current state.
+try:
+    _collect(os.path.join(BUILD, "nextpnr.log"), "current")
+except Exception:
+    pass
 try:
     _home = os.path.expanduser("~")
     for d in sorted(os.listdir(_home)):
@@ -291,6 +304,46 @@ try:
         d["ci_test_status"] = "no credential"
 except Exception as e:
     d["ci_test_error"] = str(e)[:200]
+
+# ── THE SUBMISSION PATH ──
+#
+# The `test` workflow above is the RTL suite. The workflow that decides
+# whether the SUBMISSION is valid is `custom_gds`: it publishes the
+# locally-hardened GDS through the TinyTapeout custom-GDS action and
+# runs precheck + gl_test + viewer on it.
+#
+# IT WAS NOT WATCHED, AND THAT IS A REAL BLIND SPOT.  `custom_gds.yaml`
+# triggers on `push: branches: [main]` ONLY -- so a push to a feature
+# branch runs `test` and `docs` but NEVER `custom_gds`.  A reconciler
+# that reports only `test` therefore reports GREEN on a branch whose
+# submission path has not run at all.  That is exactly the shape of the
+# confusion this entry removes: the branch was green, and the submission
+# gate had never been exercised on it.
+#
+# So report the latest `custom_gds` run too, with its branch, so the
+# reading says WHICH commit the submission path actually ran on.
+try:
+    import urllib.request
+    _tok2 = sh("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill 2>/dev/null | grep '^password=' | cut -d= -f2").strip()
+    if _tok2:
+        _req2 = urllib.request.Request(
+            "https://api.github.com/repos/pryzmatpl/tt-jane-street/actions/workflows/custom_gds.yaml/runs?per_page=1",
+            headers={"Authorization": "token " + _tok2, "Accept": "application/vnd.github+json"})
+        _d2 = json.load(urllib.request.urlopen(_req2, timeout=20))
+        _runs2 = _d2.get("workflow_runs") or []
+        if _runs2:
+            _r2 = _runs2[0]
+            d["ci_custom_gds_status"] = _r2.get("status")
+            d["ci_custom_gds_conclusion"] = _r2.get("conclusion")
+            d["ci_custom_gds_head"] = (_r2.get("head_sha") or "")[:7]
+            d["ci_custom_gds_branch"] = _r2.get("head_branch")
+            d["ci_custom_gds_run"] = _r2.get("id")
+        else:
+            d["ci_custom_gds_status"] = "no runs"
+    else:
+        d["ci_custom_gds_status"] = "no credential"
+except Exception as e:
+    d["ci_custom_gds_error"] = str(e)[:200]
 
 print(json.dumps(d))
 PYEOF

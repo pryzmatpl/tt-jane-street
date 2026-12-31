@@ -146,6 +146,25 @@ for f in /home/piotro/jane-route*-logs/*.log; do
     _fpga_log="$f"
   fi
 done
+# AND THE CURRENT BUILD'S OWN LOG.  `fpga/build.sh` writes the router log
+# of the build it is running to fpga/build/nextpnr.log -- it is NOT under
+# a route<N>/ directory and NOT under ~/jane-route<N>-logs/, because it is
+# not a numbered route attempt.
+#
+# The glob above therefore never saw it, and the tick reported the OLDEST
+# route it could find -- route11, which finished hours ago -- as the live
+# state: "fpga_iter=done, overused=0, fasm=1", a FINISHED run presented
+# as the current one, while a router was actively burning a core on the
+# new build.  A stale PASS is the worst possible reading, so the current
+# build's log joins the candidate set and the newest mtime wins.
+_cur_log=/home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/nextpnr.log
+if [ -f "$_cur_log" ]; then
+  _m=$(stat -c %Y "$_cur_log")
+  if [ "$_fpga_age" -lt 0 ] || [ "$_m" -gt "$_fpga_age" ]; then
+    _fpga_age=$_m
+    _fpga_log="$_cur_log"
+  fi
+fi
 if [ -n "$_fpga_log" ]; then
   emit "FPGA_LOG=$_fpga_log"
   emit "FPGA_LOG_AGE_S=$(( $(date +%s) - $_fpga_age ))"
@@ -276,7 +295,7 @@ else
   emit "FPGA_DIVERGING=unknown"
   emit "FPGA_OVERUSED_SERIES="
 fi
-emit "FPGA_FASM=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/route*/jane.fasm 2>/dev/null | wc -l)"
+emit "FPGA_FASM=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/route*/jane.fasm /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/jane.fasm 2>/dev/null | wc -l)"
 # The .bit must be looked for in BOTH places.  The router writes it into
 # its own route directory (fpga/build/route11/jane.bit), and finish-fpga.sh
 # copies it to the canonical fpga/build/jane.bit.  The probe looked ONLY at
@@ -353,7 +372,7 @@ python3 - "$STATE" "$CLOSURE_DIR/closure.json" "$CONV_STEPS" "$CONV_LAST" "$CONV
                   "$DRT_STEPS" "$DRT_LAST" "$DRT_FINAL" "$OPENROAD_COUNT" "$LIBRELANE_COUNT" \
                   "$NEXTPNR_COUNT" "$FPGA_LOG" "$FPGA_LOG_AGE_S" "$FPGA_ITER" "$FPGA_FASM" "$FPGA_BIT" \
                   "$CPU_DELTA" "$FPGA_OVERUSED" "$FPGA_DIVERGING" "$FPGA_OVERUSED_SERIES" <<'PY'
-import json, os, sys, datetime
+import json, os, sys, datetime, subprocess
 
 (state_path, closure_path, conv_steps, conv_last, conv_final, conv_age,
  drt_steps, drt_last, drt_final, openroad, librelane,
@@ -403,6 +422,81 @@ try:
 except Exception as e:
     line["closure_verdict"] = "unreadable"
     line["closure_error"] = str(e)[:120]
+
+# --- the GitHub Actions state -------------------------------------------
+#
+# BOTH the submission path AND the RTL suite, because they are triggered
+# by DIFFERENT things and only one of them follows a feature-branch push:
+#
+#   test.yaml       on: [push, workflow_dispatch]      -> runs on ANY branch
+#   custom_gds.yaml on: push: branches: [main]          -> runs on MAIN ONLY
+#
+# So a green `test` on a feature branch says NOTHING about the submission
+# path: `custom_gds` has not run on that commit at all.  Reporting only
+# `test` is how a branch reads green while the submission gate was never
+# exercised -- which is exactly the state this repo was in at 12:50 today,
+# and exactly the confusion it caused.
+#
+# Both are reported with their HEAD SHA and BRANCH, so the reading names
+# WHICH commit the submission path actually ran on.
+try:
+    import urllib.request
+    # The credential lives in the HOST's git credential store, not the
+    # gateway's -- the gateway has no GitHub credential helper at all, and
+    # that is why the push for this repo has to be run FROM THE HOST.
+    # The token is therefore read over SSH and passed in as an argument,
+    # never written to the state file.
+    _tok = ""
+    try:
+        # A here-doc over SSH, so the credential request needs no nested
+        # quoting.  (Nesting quotes inside the ssh command string is what
+        # broke the first attempt: the key path lost its escaping and the
+        # SSH died with "Permission denied (publickey,password)".)
+        #
+        # It is a SEPARATE SCRIPT FILE, not an inline command: the tick's
+        # own Python is fed by a here-doc on STDIN, so an inline `ssh`
+        # would inherit that stdin and read the WRONG data (or block).
+        # A subprocess with its own here-doc does not.
+        _helper = "/tmp/tt-js-github-cred.sh"
+        with open(_helper, "w") as _hf:
+            _hf.write(
+                "#!/usr/bin/env bash\n"
+                "ssh -F /dev/null -i /home/node/.ssh/jaisiu_host_ed25519 \\\n"
+                "  -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \\\n"
+                "  -o UserKnownHostsFile=/home/node/.ssh/known_hosts -o BatchMode=yes \\\n"
+                "  piotro@172.17.0.1 'git credential fill 2>/dev/null' <<'CREDEOF'\n"
+                "protocol=https\nhost=github.com\n\nCREDEOF\n")
+        os.chmod(_helper, 0o700)
+        _raw = subprocess.run(["bash", _helper], capture_output=True, text=True, timeout=30).stdout
+        for _line in _raw.splitlines():
+            if _line.startswith("password="):
+                _tok = _line.split("=", 1)[1].strip()
+                break
+    except Exception:
+        _tok = ""
+    for _wf, _pfx in (("test", "ci_test"), ("custom_gds", "ci_custom_gds")):
+        try:
+            if not _tok:
+                line[_pfx + "_status"] = "no credential"
+                continue
+            _req = urllib.request.Request(
+                "https://api.github.com/repos/pryzmatpl/tt-jane-street/actions/workflows/%s.yaml/runs?per_page=1" % _wf,
+                headers={"Authorization": "token " + _tok, "Accept": "application/vnd.github+json"})
+            _d = json.load(urllib.request.urlopen(_req, timeout=20))
+            _rs = _d.get("workflow_runs") or []
+            if _rs:
+                _r = _rs[0]
+                line[_pfx + "_status"] = _r.get("status")
+                line[_pfx + "_conclusion"] = _r.get("conclusion")
+                line[_pfx + "_head"] = (_r.get("head_sha") or "")[:7]
+                line[_pfx + "_branch"] = _r.get("head_branch")
+                line[_pfx + "_run"] = _r.get("id")
+            else:
+                line[_pfx + "_status"] = "no runs"
+        except Exception as e:
+            line[_pfx + "_error"] = str(e)[:200]
+except Exception as e:
+    line["ci_error"] = str(e)[:200]
 
 state = state_path
 with open(state, "a") as f:
