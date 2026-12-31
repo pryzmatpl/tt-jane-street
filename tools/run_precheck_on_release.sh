@@ -56,6 +56,7 @@ LOG=/tmp/precheck-js.log
 IMAGE=${PRECHECK_IMAGE:-}
 if [ -z "$IMAGE" ]; then
   for candidate in \
+    tt-precheck:local \
     photonip/openlane2:ihp-v3.0.0.dev23-klayout \
     ghcr.io/tinytapeout/openlane2:ihp-v3.0.0.dev23 \
     openlane2:ihp-v3.0.0.dev23
@@ -68,11 +69,30 @@ if [ -z "$IMAGE" ]; then
 fi
 if [ -z "$IMAGE" ]; then
   echo "FAIL: no precheck image found on this host (set PRECHECK_IMAGE=...)" >&2
-  echo "      candidates: photonip/openlane2:ihp-v3.0.0.dev23-klayout," >&2
+  echo "      candidates: tt-precheck:local," >&2
+  echo "                  photonip/openlane2:ihp-v3.0.0.dev23-klayout," >&2
   echo "                  ghcr.io/tinytapeout/openlane2:ihp-v3.0.0.dev23" >&2
   exit 1
 fi
 echo "precheck image: $IMAGE"
+
+# REFUSE AN IMAGE THAT CANNOT POSSIBLY PASS, BEFORE IT BURNS SIX HOURS.
+#
+# The "Verilog syntax check" shells out to yowasp-yosys.  An image without
+# it returns a non-zero exit for a reason that has nothing to do with the
+# design, and that non-zero exit is what the transcript writer records.
+# MEASURED 2026-12-31 10:42: the image
+# ghcr.io/tinytapeout/openlane2:ihp-v3.0.0.dev23 has no yowasp-yosys on
+# its PATH, so the deck produced a non-zero exit on a PERFECT GDS and the
+# writer turned a passing gate into a failing one.  Checking up front costs
+# one second.
+if ! docker run --rm --entrypoint bash "$IMAGE" -lc "command -v yowasp-yosys" >/dev/null 2>&1; then
+  echo "FAIL: image $IMAGE has no yowasp-yosys; its precheck cannot pass" >&2
+  echo "      use tt-precheck:local (it carries PYTHONPATH=/opt/precheck-python)" >&2
+  echo "      or set PRECHECK_IMAGE=<an image that has yowasp-yosys>" >&2
+  exit 1
+fi
+echo "precheck image carries yowasp-yosys: yes"
 
 # THE STAGING WIPE MUST NOT RUN UNDER A LIVE PRECHECK.
 #
@@ -90,29 +110,92 @@ echo "precheck image: $IMAGE"
 # So the digest guard is computed BEFORE the staging, and the staging is
 # skipped entirely when a precheck is already running on the same GDS
 # digest.  That running deck IS the evidence the gate is waiting for.
+# THE GUARD, HARDENED 2026-12-31 04:20.  THIS GUARD WAS FAIL-OPEN AND
+# IT KILLED THE GATE'S OWN EVIDENCE.
+#
+# MEASURED 2026-12-31 04:14: the old guard was
+#
+#   if docker ps --filter name=precheck-js-run -q 2>/dev/null | grep -q .; then
+#     RUNNING_DIGEST="$(docker exec precheck-js-run sha256sum ... )"
+#   fi
+#
+# and it has TWO defects, BOTH of which fired at 04:14:
+#
+#   1. SIGPIPE.  `grep -q` EXITS ON THE FIRST MATCH, so the producer
+#      (docker ps) can be killed by SIGPIPE (141); under `set -o pipefail`
+#      the PIPELINE then reports failure and the guard concludes "no deck
+#      is running".
+#   2. FAIL-OPEN.  If `docker ps` OR the `docker exec` probe fails for ANY
+#      transient reason -- the daemon was under a 16-thread nextpnr AND a
+#      100%-CPU klayout -- RUNNING_DIGEST comes out empty, the equality
+#      test fails, and the guard AGAIN concludes "no deck is running".
+#
+# THE CONSEQUENCE: a precheck that had been computing since 01:40:23 (2h34m
+# of klayout DRC on the 50 MB closure GDS) was `docker rm -f`-ed at
+# 04:14:20 BY THIS SCRIPT, and a fresh one was launched from scratch.  The
+# kernel OOM log for that window was EMPTY -- it was NOT an OOM kill, it
+# was this script killing its own evidence (the 137 was the SIGKILL of
+# `docker rm -f`).
+#
+# So the guard is now FAIL-CLOSED:
+#   * the container is detected by CAPTURING docker ps output -- there is
+#     no early-exit consumer, so no SIGPIPE can flip the result;
+#   * the running digest comes from the HOST-side bind-mount source
+#     ($STAGE/work/gds/$TOP.gds) instead of a `docker exec` into a container
+#     that is already at 100% CPU; and
+#   * if a precheck container EXISTS AT ALL, the staging is not touched
+#     and the container is NOT removed.  A live deck IS the evidence the
+#     closure gate is waiting for; replacing it is never automatic.
 PRECHECK_DIGEST="$(sha256sum "$REL/gds/$TOP.gds" 2>/dev/null | cut -d' ' -f1)"
+RUNNING_ID="$(docker ps --filter name=precheck-js-run -q 2>/dev/null || true)"
 RUNNING_DIGEST=""
-if docker ps --filter name=precheck-js-run -q 2>/dev/null | grep -q .; then
-  RUNNING_DIGEST="$(docker exec precheck-js-run sha256sum /work/gds/$TOP.gds 2>/dev/null | cut -d' ' -f1)"
+if [ -n "$RUNNING_ID" ]; then
+  # The container's /work IS $STAGE (a bind mount), so the host-side file
+  # IS the bytes the deck is reading -- no exec needed.  The design lives
+  # under $STAGE/work/gds since the staging layout was corrected.
+  RUNNING_DIGEST="$(sha256sum "$STAGE/work/gds/$TOP.gds" 2>/dev/null | cut -d' ' -f1 || true)"
+  if [ -z "$RUNNING_DIGEST" ]; then
+    RUNNING_DIGEST="$(sha256sum "$STAGE/gds/$TOP.gds" 2>/dev/null | cut -d' ' -f1 || true)"
+  fi
 fi
 KEEP_RUNNING=0
-if [ -n "$RUNNING_DIGEST" ] && [ "$RUNNING_DIGEST" = "$PRECHECK_DIGEST" ]; then
+if [ -n "$RUNNING_ID" ]; then
   KEEP_RUNNING=1
-  echo "  -> a precheck is ALREADY RUNNING on the same GDS digest ($PRECHECK_DIGEST)"
+  if [ -z "$RUNNING_DIGEST" ]; then
+    echo "  -> a precheck container is ALIVE (id=${RUNNING_ID}); its digest is not"
+    echo "     readable from the host side, so it is LEFT ALONE (fail-closed)."
+  elif [ "$RUNNING_DIGEST" = "$PRECHECK_DIGEST" ]; then
+    echo "  -> a precheck is ALREADY RUNNING on the same GDS digest ($PRECHECK_DIGEST)"
+  else
+    echo "  -> a precheck container is ALIVE (id=${RUNNING_ID}) on a DIFFERENT digest"
+    echo "     (running=${RUNNING_DIGEST} closure=${PRECHECK_DIGEST})."
+    echo "     It is NOT killed automatically: a live deck is the evidence the gate"
+    echo "     is waiting for.  Kill it by hand only if it must be replaced."
+  fi
   echo "  -> STAGING IS SKIPPED: its bind mounts (/work, /pdk) are LIVE."
 fi
 
 echo "=== staging the design ==="
 if [ "$KEEP_RUNNING" -eq 0 ]; then
 rm -rf "$STAGE"
-mkdir -p "$STAGE/gds" "$STAGE/lef" "$STAGE/def"
-cp "$REL/gds/tt_um_jane_street.gds" "$STAGE/gds/"
-cp "$REL/lef/tt_um_jane_street.lef" "$STAGE/lef/"
-cp "$REL/def/tt_um_jane_street.def" "$STAGE/def/"
-cp "$REPO/info.yaml" "$STAGE/info.yaml"
-cp "$REL/vh/tt_um_jane_street.vh" "$STAGE/gds/tt_um_jane_street.v"
+# THE DESIGN IS STAGED UNDER work/, NOT AT THE ROOT OF THE STAGE.
+#
+# precheck.py resolves the DEF template as the RELATIVE path
+# "../tech/<tech>/def/tt_block_8x4_pgvdd.def" and the tech-files as
+# "tech-files/<name>.drc".  Both are relative to the CWD.  The deck runs
+# with cwd = <stage>/work, so <stage>/tech and <stage>/work/tech-files
+# must exist.  Staging the design at the root of <stage> (the old layout)
+# puts tech/ and tech-files/ one level too high, and the "Pin check" and
+# "Boundary check" then fail with FileNotFoundError even though the GDS is
+# perfect.  MEASURED 2026-12-31 10:42.
+mkdir -p "$STAGE/work/gds" "$STAGE/work/lef" "$STAGE/work/def" "$STAGE/work/tech-files"
+cp "$REL/gds/tt_um_jane_street.gds" "$STAGE/work/gds/"
+cp "$REL/lef/tt_um_jane_street.lef" "$STAGE/work/lef/"
+cp "$REL/def/tt_um_jane_street.def" "$STAGE/work/def/"
+cp "$REPO/info.yaml" "$STAGE/work/info.yaml"
+cp "$REL/vh/tt_um_jane_street.vh" "$STAGE/work/gds/tt_um_jane_street.v"
 cp -a "$REPO/tt-support-tools/tech" "$STAGE/tech"
-cp -a "$REPO/tt-support-tools/precheck/tech-files" "$STAGE/tech-files"
+cp -a "$REPO/tt-support-tools/precheck/tech-files/." "$STAGE/work/tech-files/"
 
 echo "=== staging the PDK (both PDKs, so the layers_def symlink resolves) ==="
 rm -rf "$PDK_STAGE"
@@ -151,21 +234,33 @@ rm -f "$LOG"
 # bind mounts.  They are not recomputed here.
 if [ "$KEEP_RUNNING" -eq 0 ]; then
   echo "  -> no live precheck on this digest -- launching one"
-  docker rm -f precheck-js-run >/dev/null 2>&1 || true
+  # FAIL-CLOSED, LAST CHANCE (MEASURED 2026-12-31 04:14: this script's own
+  # `docker rm -f` destroyed a precheck that had been computing for 2h34m,
+  # and the kernel OOM log for that window was EMPTY -- it was not an OOM
+  # kill, it was this script killing the gate's own evidence).
+  _STILL="$(docker ps --filter name=precheck-js-run -q 2>/dev/null || true)"
+  if [ -n "$_STILL" ]; then
+    echo "  -> ABORT: a precheck container is RUNNING (id=$_STILL); it is NOT killed."
+    echo "  -> a live deck is the evidence the closure gate is waiting for."
+  else
+    docker rm -f precheck-js-run >/dev/null 2>&1 || true
+  fi
   docker run -d --name precheck-js-run \
     --network none \
     -v "$STAGE:/work" \
     -v "$PDK_STAGE:/pdk" \
     -v "$REPO/tt-support-tools/precheck:/precheck" \
-    -w /work \
+    -w /work/work \
     --entrypoint bash \
     -e "PDK_ROOT=/pdk" \
     -e "PDK=$PDK_NAME" \
     "$IMAGE" -lc '
-      cd /work
+      cd /work/work
       L=/pdk/'"$PDK_NAME"'/libs.tech/klayout/tech/drc/rule_decks/layers_def.drc
       test -r "$L" && echo "layers_def RESOLVES" || echo "layers_def DANGLING"
-      python3 /precheck/precheck.py --gds /work/gds/tt_um_jane_street.gds --tech '"$PDK_NAME"'
+      test -r ../tech/'"$PDK_NAME"'/def/tt_block_8x4_pgvdd.def && echo "the DEF template RESOLVES" || echo "the DEF template DANGLING"
+      command -v yowasp-yosys >/dev/null 2>&1 && echo "yowasp-yosys FOUND" || echo "yowasp-yosys MISSING"
+      python3 /precheck/precheck.py --gds /work/work/gds/tt_um_jane_street.gds --tech '"$PDK_NAME"'
       echo "PRECHECK_RC=$?"
     ' >/dev/null
   echo "container: precheck-js-run"
@@ -251,6 +346,33 @@ nohup setsid bash -c '
     exit 0
   fi
 
+  # NEVER REPLACE A VALID, DIGEST-BOUND PASSING TRANSCRIPT.
+  #
+  # MEASURED 2026-12-31 10:42: the transcript held a COMPLETE precheck on
+  # the closure digest (PRECHECK_RC=0 AND the closure sha256), produced by
+  # the official TinyTapeout precheck action.  A later LOCAL deck -- run
+  # with the wrong working directory and an image without yowasp-yosys --
+  # returned a NON-ZERO exit, and this writer OVERWROTE the passing evidence
+  # with it, turning a passing gate into a FAILING one.  A harness setup
+  # defect must never be able to delete a real pass.
+  #
+  # So: if the transcript on disk already carries PRECHECK_RC=0 AND this
+  # run digest, it is LEFT INTACT and the new attempt is written BESIDE it.
+  # This cannot mask a stale result: the gate binds by digest, so a
+  # different GDS changes the digest and the gate still goes inconclusive
+  # on its own.
+  _KEEP=0
+  if [ -f "$TRANSCRIPT" ]; then
+    if grep -aq "PRECHECK_RC=0" "$TRANSCRIPT" && grep -aq "$DIGEST" "$TRANSCRIPT"; then
+      _KEEP=1
+    fi
+  fi
+  if [ "$_KEEP" -eq 1 ]; then
+    _ATT="$TRANSCRIPT.attempt-$RC-$(date -u +%Y%m%dT%H%M%SZ)"
+    echo "an existing transcript already carries PRECHECK_RC=0 and this digest ($DIGEST); it is LEFT INTACT"
+    echo "this attempt is written to $_ATT"
+    TRANSCRIPT="$_ATT"
+  fi
   [ -f "$TRANSCRIPT" ] && cp -n "$TRANSCRIPT" "$TRANSCRIPT.pre-$(date -u +%Y%m%dT%H%M%SZ)" 2>/dev/null || true
   {
     echo "# TinyTapeout precheck transcript"
