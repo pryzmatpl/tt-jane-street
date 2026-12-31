@@ -164,7 +164,7 @@ the same thing on the board and on the die.
 
 ---
 
-## route10: the congestion weight, and why route9 diverged
+## route11: the congestion weight, and why route9 diverged
 
 `nextpnr`'s own help says of `--router2-cong-mult`:
 
@@ -172,7 +172,7 @@ the same thing on the board and on the die.
 > (default 2.0; smaller converges more slowly but **STOPS LARGE DESIGNS
 > DIVERGING**)
 
-Every route so far has diverged, and every one of them has the same
+Every route up to route9 diverged, and every one of them has the same
 shape: the router converges to a minimum, turns around, and climbs until
 nextpnr's 100-iteration ceiling kills it with **no `.fasm` written**.
 
@@ -181,7 +181,59 @@ nextpnr's 100-iteration ceiling kills it with **no `.fasm` written**.
 | route5 | 0.25 | 1392 (iter 34) | 12930 (iter 99) | 9.3x | iteration ceiling, no `.fasm` |
 | route8 | 2.0 (default) | 6895 (iter 7) | 7529 | 1.09x | diverged |
 | route9 | 0.5 | 1498 (iter 28) | 3252 (iter 47) | **2.17x** | diverged |
-| **route10** | **0.25** | — | — | — | running |
+| route10 | 0.25 | — | — | — | superseded |
+| **route11** | **0.1** | **0** | **0** | **1.0x** | **converged** |
+
+route9 is the clearest measurement yet, because it got far enough to
+show the full turn-around: it descended monotonically from 30476 to
+**1498 at iter 28**, then rose for **nine consecutive iterations** to
+3252 — 217% of its best value — with the wire count climbing in step
+(488k → 494k), which is the router adding wires to a layout it is
+losing. It was killed at iter 47 rather than left to run to the
+ceiling, because the trend was already route5's.
+
+**route11 converged**, at `--router2-cong-mult 0.1` with
+`--router2-bb-budget` and `--router2-bb-expand-max 3`. The overused-net
+count fell `2 2 2 2 1 1 1 0` to **zero** and nextpnr reported
+`Info: Program finished normally.` The result is a real bitstream:
+`jane.fasm` (14 847 461 B) and `jane.bit` (2 083 907 B), closing at
+**51.35 MHz** against a 50 MHz constraint.
+
+**Those three flags were not in `build.sh`.** The build script was
+passing nextpnr's **default** congestion multiplier of 2.0 — the value
+route8 diverged on. They are in `build.sh` now, with this table in its
+header, and they are overridable (`NPNR_CONG_MULT`, `NPNR_NO_BB_BUDGET`)
+because the point of a measured setting is that it can be re-measured.
+
+route9's log is preserved as `~/jane-route9-logs/route9-nextpnr.log.diverged`.
+The divergence is evidence, not a failure to be tidied away.
+
+## The board load, and the gate that is still open
+
+The bitstream **loads onto the board**:
+
+```
+Load SRAM: [==================================================] 100.00%
+Done
+Shift IR 35
+ir: 1 isc_done 1 isc_ena 0 init 1 done 1
+```
+
+and the chain reads back afterwards (`--detect` → `0x4ba00477` ARM A9,
+`0x3722093` Zynq xc7z010).
+
+**The two-program property test does not pass yet**, and this file does
+not pretend otherwise. Both programs assemble and load, and they differ
+only in their delay fields, but both duty cycles come back `0.000` —
+every chip register reads `0x00000000`, including one written a command
+earlier, while the TAP itself reads its idcode correctly.
+
+The cause is the reset: `rst_n` is on PL_KEY1 (pin N15) with **no
+pull-up**, and `rst_n` is active low, so a floating pushbutton pin holds
+the whole chip in reset. `set_property PULLUP true [get_ports rst_n]`
+has been added to `fpga/synth/jane.xdc`. The gate stays open until the
+two duty cycles actually differ — see `docs/fpga-validation/README.md`
+for the full record.
 
 route9 is the clearest measurement yet, because it got far enough to
 show the full turn-around: it descended monotonically from 30476 to

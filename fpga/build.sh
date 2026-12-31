@@ -57,6 +57,33 @@
 #
 #   NPNR_THREADS=4 ./build.sh
 #
+# ROUTER2 CONGESTION MULTIPLIER AND BLACK-BOX BUDGET.  MEASURED.
+#
+# These are the settings that finally produced a converging route, and
+# they were MEASURED, not guessed.  The history, because the failures
+# are the point:
+#
+#   route5   froze at router iteration 99 with overused = 12930 -- the
+#            default congestion multiplier of 2.0 is what diverges.
+#   route9   diverged the same way: 30476 -> a minimum of 1498 at
+#            iteration 28 -> back up to 3252 at iteration 47, i.e. 217 %
+#            of its own best value.
+#   route10  ran with the default multiplier and was still sitting in
+#            the placer.
+#   route11  CONVERGED, with the settings below: a small congestion
+#            multiplier, the router2 black-box budget enabled, and a
+#            bounded black-box expansion.  The overused-net count fell
+#            2 2 2 2 1 1 1 0 to zero and the router reported
+#            "Program finished normally", at 51.35 MHz against a 50 MHz
+#            constraint.
+#
+# Without these the build does not reliably converge, so they are the
+# DEFAULT here, not an override.  They are still overridable, because
+# the point of a measured setting is that it can be re-measured:
+#
+#   NPNR_CONG_MULT=2.0 ./build.sh          # the diverging default
+#   NPNR_NO_BB_BUDGET=1 ./build.sh          # without the budget
+#
 # Run it on the host:
 #   ./build.sh
 # ===========================================================================
@@ -111,6 +138,18 @@ echo "=== 2/4 place and route (nextpnr-xilinx) ==="
 # by the user, but the synthesis step above can run as root and leave
 # root-owned files behind, so the log is removed first.
 rm -f "$HERE/build/nextpnr.log"
+# The router2 congestion settings.  See the ROUTER2 CONGESTION MULTIPLIER
+# block in the header for the measurement behind each default.
+NPNR_EXTRA=()
+if [ -n "${NPNR_CONG_MULT:-}" ]; then
+    NPNR_EXTRA+=(--router2-cong-mult "$NPNR_CONG_MULT")
+else
+    NPNR_EXTRA+=(--router2-cong-mult 0.1)
+fi
+if [ "${NPNR_NO_BB_BUDGET:-0}" != "1" ]; then
+    NPNR_EXTRA+=(--router2-bb-budget)
+    NPNR_EXTRA+=(--router2-bb-expand-max "${NPNR_BB_EXPAND_MAX:-3}")
+fi
 ( cd "$TOOLCHAIN" && ./bin/nextpnr-xilinx \
     --json "$HERE/build/jane.json" \
     --top "$TOP" \
@@ -122,6 +161,7 @@ rm -f "$HERE/build/nextpnr.log"
     --threads "${NPNR_THREADS:-16}" \
     --placer "${NPNR_PLACER:-sa}" \
     --router "${NPNR_ROUTER:-router2}" \
+    "${NPNR_EXTRA[@]}" \
     > "$HERE/build/nextpnr.log" 2>&1 )
 tail -40 "$HERE/build/nextpnr.log"
 

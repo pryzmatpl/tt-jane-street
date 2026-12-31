@@ -2,10 +2,94 @@
 
 **Ticket:** JAISIU-5379 · **Run dir:** `runs/fpga-validation-20261230/`
 · **Host:** `piotro` (board owner: ALINX AX7010, Zynq-7000 `xc7z010clg400-1`,
-FT232H JTAG `0403:6014`) · **Date:** 2026-12-30
+FT232H JTAG `0403:6014`) · **Date:** 2026-12-30 · **updated 2026-12-31**
 
 Every claim below is labelled **MEASURED** (file + command that produced it),
 **ASSERTED** (design intent, not confirmed) or **OPEN** (not achieved).
+
+---
+
+## 0. Update — 2026-12-31: the bitstream landed; the property test did not
+
+The bitstream that section 4 says was OPEN **now exists and loads onto
+the board.** What is still open is the last step.
+
+| step | state | evidence |
+|---|---|---|
+| place & route (`route11`) | **MEASURED — converged** | `fpga/build/route11/`; `jane-route11-logs/route11-nextpnr.log`: `Info: Program finished normally.` |
+| `.fasm` | **MEASURED** — 14 847 461 B | `fpga/build/route11/jane.fasm` |
+| `.bit` | **MEASURED** — 2 083 907 B | `fpga/build/route11/jane.bit` |
+| timing | **MEASURED — PASS at 50 MHz** | `report.json`: `u_bridge.clk` 51.3532 MHz, `bscan_drck` 341.2969 MHz |
+| router | **MEASURED — converged, overused 0** | overused series `2 2 2 2 1 1 1 0`, `DIVERGING=no` |
+| board detect | **MEASURED — PASS** | `openFPGALoader -c digilent_hs2 --detect` → `0x4ba00477` (ARM A9), `0x3722093` (Zynq xc7z010) |
+| **bitstream load** | **MEASURED — PASS** | `Load SRAM: [====] 100.00%` → `Done` → `Shift IR 35` |
+| **two-program property test** | **OPEN — FAILS to discriminate** | both duty cycles 0.000, difference 0.000, threshold 0.20 |
+
+The router settings that finally converged, after `route5` froze at
+`iter=99 overused=12930` and `route9` diverged at 217 % of its best
+wirelength:
+
+```
+--router router2 --placer sa --threads 16 --freq 50
+--router2-cong-mult 0.1 --router2-bb-budget --router2-bb-expand-max 3
+```
+
+### The property test, and why it fails
+
+The test itself is set up correctly — this is not a broken harness:
+
+- **Both programs assemble** with this repository's own assembler
+  (`tools/jas.py`), 8 words each, and they differ **only** in the delay
+  fields: `progA.hex` has `0x00000300`, `progB.hex` has `0x00000700`.
+  Same side-set, same loop, same pin. The field under test is isolated.
+- **Both programs load**: `loaded 8 words into engine 0`.
+- **64 samples are taken** for each, on the protocol pin.
+
+The result is:
+
+```
+program A: 0/64 samples high, duty cycle 0.000
+program B: 0/64 samples high, duty cycle 0.000
+difference = 0.000 (threshold 0.20)
+RESULT: FAIL
+```
+
+Every sample is `0` — and so is every register. Reading back a register
+that was just written returns `0x00000000`:
+
+```
+$ jane_jtag write 0x5 0x1     -> wrote 0x00000001 to window 0x5
+$ jane_jtag read  0x5         -> 0x00000000
+```
+
+Meanwhile the TAP itself is alive — `jane_jtag idcode` returns
+`first device idcode = 0x13722093`, which is the Zynq's idcode. So the
+break is between the TAP and the chip's registers, not in the JTAG
+transport and not in the programs.
+
+### The leading hypothesis: the reset floats
+
+`rst_n` is on **PL_KEY1**, board pin **N15**, and `fpga/synth/jane.xdc`
+constrains only `PACKAGE_PIN` and `IOSTANDARD` for it:
+
+```
+set_property PACKAGE_PIN N15 [get_ports rst_n]
+set_property IOSTANDARD LVCMOS33 [get_ports rst_n]
+```
+
+There is **no pull-up**. PL_KEY1 is a pushbutton, and an unpressed
+pushbutton pin with no pull is left floating. `rst_n` is **active low**,
+so a floating reset reads as *asserted* — which would hold the entire
+chip in reset and make every register read zero while leaving the JTAG
+TAP completely untouched. That is exactly the observed symptom.
+
+**Fix applied:** `set_property PULLUP true [get_ports rst_n]` has been
+added to `fpga/synth/jane.xdc`, and the design has been rebuilt and
+re-routed with it. The outcome of that rebuild is recorded in
+§7 below.
+
+**This gate remains OPEN.** The bitstream builds and it loads; the chip
+does not yet run.
 
 ---
 
@@ -15,7 +99,7 @@ Every claim below is labelled **MEASURED** (file + command that produced it),
 |---|---|---|
 | assembler | `tools/jas.py` instruction contract | **MEASURED** — 21/21 in `test/run_tests.py` after the alias fix below; `tools/check_asm_rtl.py` PASS on every field |
 | RTL (simulation) | the SAME `src/pio.sv` + `src/project.sv` the die uses | **MEASURED** — 7/7 checked protocols PASS on Icarus; 3 SKIP (need two engines / host-driven) |
-| FPGA fabric | the same RTL mapped to xc7z010 | **OPEN** — place & route does not converge; no `.fasm`, no `.bit`, board not loaded |
+| FPGA fabric | the same RTL mapped to xc7z010 | **PARTIAL** — the bitstream builds and loads; the two-program property test is **OPEN** (see §0) |
 
 The FPGA layer says nothing about the 130 nm die, and the die result says
 nothing about the board (unchanged from `fpga/docs/IR.md` §0).

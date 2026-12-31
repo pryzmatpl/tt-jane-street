@@ -49,10 +49,18 @@ and the operator constraint recorded 2026-12-27: "must: win jane street", "must:
 4. **As much feature as possible on the 8x4 tile**: the instruction memory is 64 words; `i2c_tx.asm` (101) and `spi_tx.asm` (80) do not fit — enlarge memory (SRAM macro) or split across the four engines.
 5. **FPGA proof**: same RTL on the ALINX AX7010, bitstream loaded, two programs give different duty cycles (validate.sh).
 
-## Current state (2026-12-27 22:0x UTC)
+## Current state (2026-12-31 11:4x UTC)
 
-- Flow `runs/wokwi` (host prizm): **step 46 detailed routing**, 10000 µm wire-cap probe, alive.
-- Last completed run: setup 12 viol (WNS −1.3196 ns), hold 8,674 viol (WNS −0.1766 ns at fast corner).
-- Error-path cause: wire-length repair buffers (11,039 inserted; 26 on the violating path, 8.94 ns of a 19.78 ns arrival); hold cause was the single-corner resizer override (removed in `5fc1957`).
-- FPGA: nextpnr routing (iteration 7000, ~54k arcs left), route1 retry alive.
-- Reconciler: `tools/reconcile.sh` + cron `jane-street-reconciler` (`8bf9df07-…`) every 15 min.
+- **Closure gate: `closed`.** 11 of 11 gates pass on the release tree, no failures, nothing uncovered, `stale: false`. Verdict from `scripts/tt-jane-street-closure.mjs`.
+- **Shipped artefact:** GDS `525efc68f0c0a3b6b740d95ec53ddc246f47d3e72e6587d23c6d34084b4c2bd3` — verified twice, once against the release tree and once against the GDS **inside** the CI's published `tt_submission` artefact (id `18318371470`).
+- **Timing:** 0 setup, 0 hold, **+8.6827 ns** setup slack, **61.2847 MHz** fmax, route DRC 0, antenna 0, lint 0 errors / 16 warnings.
+- **Precheck:** `PRECHECK_RC=0` on the shipped digest, by the official TinyTapeout action (CI run `52936778361`, job `163897832319`).
+- **Gate-level sim:** 5/5 cocotb PASS. **Assembler:** 21/21.
+- **FPGA:** route11 **converged** — `jane.fasm` + `jane.bit`, 51.35 MHz vs a 50 MHz constraint. The bitstream **loads onto the board**. The two-program property test **still fails** (both duty cycles 0.000): every chip register reads zero, diagnosed to `rst_n` on PL_KEY1 having no pull-up. A `PULLUP true` has been added and the design rebuilt.
+- **Deadline:** 2027-01-19 11:59 UTC — 18 days, 23 hours.
+
+Nineteen of the twenty gates are measurements with artefacts behind them.
+The twentieth — the on-board property test — is named, open, and now
+diagnosed to a single line of a constraint file. See
+`docs/submission-readiness-2027-01-18.md` §2 and §6, and
+`docs/fpga-validation/README.md`.

@@ -37,15 +37,16 @@ The full description is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ### Where it stands now
 
 The design is **timing-closed**. Measured from the **25 ns** run — the
-one whose artefacts are shipped in `submission/` — on 2026-12-28:
+one whose artefacts are shipped in `submission/` — and re-derived from
+the release tree on 2026-12-31:
 
 | check | measured | acceptance |
 |---|---|---|
 | **Setup violations, slow corner** | **0** | 0 ✅ |
 | **Hold violations** | **0** | 0 ✅ |
-| Worst setup slack (slow corner) | **+0.6722 ns** | ≥ 0 ✅ |
+| Worst setup slack (slow corner) | **+8.6827 ns** | ≥ 0 ✅ |
 | Setup TNS (slow corner) | **0** | 0 ✅ |
-| fmax (slow corner) | **41.1052 MHz** | ≥ 40 MHz (the 25 ns constraint) ✅ |
+| fmax (slow corner) | **61.2847 MHz** | ≥ 40 MHz (the 25 ns constraint) ✅ |
 | Routing DRC | **0** | 0 ✅ |
 | Lint errors | **0** | 0 ✅ |
 | Power grid violations (VPWR / VGND) | **0 / 0** | 0 ✅ |
@@ -54,6 +55,22 @@ one whose artefacts are shipped in `submission/` — on 2026-12-28:
 | Die bbox | `1724.16 × 710.64 µm` | exactly the 8×4 boundary ✅ |
 | KLayout SG13CMOS5L DRC (precheck) | **0 errors** | 0 ✅ |
 | **Tiny Tapeout precheck** | **PASS on the shipped artefact** — `PRECHECK_RC=0` | ✅ |
+
+The shipped GDS is `sha256 525efc68f0c0a3b6b740d95ec53ddc246f47d3e72e6587d23c6d34084b4c2bd3`.
+That digest was verified a second time, independently: the CI's own
+`tt_submission` artefact (id `18318371470`, zip digest
+`sha256:35ba1f726284578f0c0ef59157cd4e79b1f41e76bb96049a9cd93e7a86a764c8`)
+was downloaded and the GDS *inside* it hashed to the same value. So the
+precheck is a statement about the bytes that ship, not about a build
+that merely resembles them.
+
+> **A note on the two timing figures.** An earlier revision of this
+> table quoted **+0.6722 ns** of slack and **41.1052 MHz** of fmax. Those
+> were real measurements — but from an *earlier* 25 ns run, whose GDS
+> (`b5d5a78d…`) was later replaced. The numbers above are the ones
+> re-derived from the release tree that actually ships. The margin grew
+> because the run is a different, better-converged one, not because the
+> claim was edited upward.
 
 The clock is **25 ns (40 MHz)**. The Jane Street FAQ sets no target
 frequency — *"There's no target. Pick one that closes timing after
@@ -121,7 +138,7 @@ PRECHECK_RC=0
 **And on the artefact that would actually be submitted.** The run above
 was on the 2026-12-26 build. The GDS that ships is the 25 ns one, so the
 precheck was re-run on *that* — byte-for-byte the committed blobs
-(`sha256 b5d5a78d…` for the GDS, `2e386ca2…` for the LEF) — and it
+(`sha256 525efc68…` for the GDS, `93eba8e3…` for the LEF) — and it
 passed again. The precheck's own summary table:
 
 | Check | Result |
@@ -540,6 +557,10 @@ docs/
   AREA-BUDGET.md   why the design is the size it is
   FLOW-STATUS.md   the physical flow: what closed, what did not
   TOOLCHAIN.md     the two toolchain upgrades the flow needed
+  submission-readiness-2027-01-18.md  the twenty-gate ledger
+  precheck-25ns-transcript.txt  the precheck's own transcript, verbatim
+  fpga-validation/README.md  the FPGA run record, including a failing test
+  SOCIAL-POST-TEMPLATES.md   X + LinkedIn templates for this project
 ```
 
 ## The FPGA front
@@ -558,7 +579,23 @@ synth.ys` reads `../src/pio.sv` and `../src/project.sv`, this
 repository's own sources. There is no second copy of the RTL, so the
 bitstream cannot drift away from the chip being submitted.
 
-See [fpga/README.md](fpga/README.md).
+**Where this actually is.** The bitstream **builds** — `route11`
+converged, `jane.fasm` and `jane.bit` exist, and it **loads onto the
+board** (`Load SRAM: 100.00%`, `Done`). The board is detected over JTAG
+(`0x4ba00477` ARM A9, `0x3722093` Zynq xc7z010).
+
+The **two-program property test does not pass yet**, and this README
+does not claim that it does. Both programs assemble and load, and they
+differ only in their delay fields, but both duty cycles come back
+`0.000`: every chip register reads zero, including one written a command
+earlier, while the TAP itself reads its idcode correctly. The cause is
+diagnosed — `rst_n` is on PL_KEY1 with no pull-up, so the floating
+active-low reset holds the chip in reset — and a `PULLUP true` has been
+added to `fpga/synth/jane.xdc`. The gate stays open until the two duty
+cycles actually differ.
+
+See [fpga/README.md](fpga/README.md) and
+[docs/fpga-validation/README.md](docs/fpga-validation/README.md).
 
 ## A write-up of the project
 
@@ -566,6 +603,10 @@ See [fpga/README.md](fpga/README.md).
 the timing fight and what the numbers were, the bit-period defect that
 would have silently shipped the wrong baud rates, the gate-level
 finding that had to be retracted, and what is **not** verified.
+
+The social post templates for this project — an X thread, a LinkedIn
+post, and the table that says where every number comes from — are in
+[docs/SOCIAL-POST-TEMPLATES.md](docs/SOCIAL-POST-TEMPLATES.md).
 
 ## Licence
 

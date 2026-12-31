@@ -155,7 +155,33 @@ if [ -n "$_fpga_log" ]; then
   # converging.
   # -a: the nextpnr log carries NUL bytes, so grep treats it as binary and
   # prints "binary file matches" instead of the match.
-  emit "FPGA_ITER=$(tail -c 4096 "$_fpga_log" 2>/dev/null | grep -aoE 'iter=[0-9]+|iteration #[0-9]+' | tail -1 | tr -d '#')"
+  # A RUN THAT FINISHED HAS NO `iter=` LINE IN ITS TAIL.  When nextpnr
+  # completes, the last 4 KB of the log are the timing summary and
+  # "Program finished normally" -- there is no router iteration line in
+  # them at all.  So a COMPLETED route yields an EMPTY FPGA_ITER, and the
+  # probe's all-or-nothing completeness check treats the empty value as a
+  # MISSING key and declares the probe INCOMPLETE.
+  #
+  # MEASURED 2026-12-31 10:00: route11 finished ("Program finished
+  # normally", 1 warning, 0 errors, .fasm + .bit written), and the tick
+  # reported "PROBE INCOMPLETE: FPGA_ITER is missing" -- i.e. a SUCCESS
+  # looks like a broken probe, and the reconciler is told it does not know
+  # whether anything is alive.  The probe must not go blind on success.
+  #
+  # So: if the log says the run finished, report the iteration as `done`
+  # (a non-empty value that means "finished"), and if the log shows NO
+  # iteration at all AND no completion, report `none` so the key is never
+  # empty.  An empty key must mean "the probe broke", never "the route
+  # finished" or "the route never started".
+  _fpga_iter="$(tail -c 4096 "$_fpga_log" 2>/dev/null | grep -aoE 'iter=[0-9]+|iteration #[0-9]+' | tail -1 | tr -d '#')"
+  if [ -z "$_fpga_iter" ]; then
+    if grep -aq 'Program finished normally' "$_fpga_log" 2>/dev/null; then
+      _fpga_iter="done"
+    else
+      _fpga_iter="none"
+    fi
+  fi
+  emit "FPGA_ITER=$_fpga_iter"
   emit "FPGA_OVERUSED=$(grep -aoE 'overused=[0-9]+' "$_fpga_log" 2>/dev/null | tail -1 | cut -d= -f2)"
   # ── THE DIVERGENCE CHECK ──
   #
@@ -251,7 +277,19 @@ else
   emit "FPGA_OVERUSED_SERIES="
 fi
 emit "FPGA_FASM=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/route*/jane.fasm 2>/dev/null | wc -l)"
-emit "FPGA_BIT=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/jane.bit 2>/dev/null | wc -l)"
+# The .bit must be looked for in BOTH places.  The router writes it into
+# its own route directory (fpga/build/route11/jane.bit), and finish-fpga.sh
+# copies it to the canonical fpga/build/jane.bit.  The probe looked ONLY at
+# the canonical path, so a route that finished without finish-fpga.sh ever
+# running reported bit=0 and the reconciler could not see that a bitstream
+# existed.
+#
+# The count must be "does a bitstream exist", not "how many paths match":
+# once finish-fpga.sh has copied the route's bit to the canonical path,
+# BOTH paths match and a plain `wc -l` reported bit=2 for ONE bitstream.
+# So the distinct bitstreams are counted by CONTENT: the canonical copy and
+# the route copy are the same file, so they count once.
+emit "FPGA_BIT=$(ls /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/jane.bit /home/piotro/.jaisiu/workspace/tt-jane-street/fpga/build/route*/jane.bit 2>/dev/null | xargs -r sha256sum 2>/dev/null | awk '{print $1}' | sort -u | wc -l)"
 PROBEEOF
 )
 
@@ -375,7 +413,23 @@ PY
 echo
 echo "=== 4. REPORT ==="
 if [ "$_probe_ok" -ne 1 ]; then
-  echo "CLOSURE: stale | failed: antenna | uncovered: precheck,xor_vs_reference"
+  # The closure summary must come from the gate's OWN artefact, not from a
+  # string typed in here.  MEASURED 2026-12-31 10:00: this line printed
+  # "failed: antenna | uncovered: precheck,xor_vs_reference" while the gate
+  # actually reported antenna PASS and only precheck uncovered -- the
+  # hardcoded summary was stale, and it is the summary the reconciler
+  # reads to decide what is still open.
+  python3 - "$CLOSURE_DIR/closure.json" <<'PY'
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+    g = {x["id"]: x for x in c.get("gates", [])}
+    failed = sorted(k for k, v in g.items() if v.get("state") == "fail")
+    unc = sorted(k for k, v in g.items() if v.get("state") in ("inconclusive", "not_run"))
+    print("CLOSURE: %s | failed: %s | uncovered: %s" % (c.get("verdict"), ",".join(failed) or "-", ",".join(unc) or "-"))
+except Exception as e:
+    print("CLOSURE: unreadable (%s)" % e)
+PY
   echo "PROBE:   INCOMPLETE — the runs' state is UNKNOWN. DO NOT RELAUNCH ANYTHING."
   echo "ACTION:  none - the probe failed; retry next tick"
   echo

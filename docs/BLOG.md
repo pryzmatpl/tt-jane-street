@@ -149,19 +149,26 @@ turned a five-hour flow run into a one-line calculation:
 | | 17 ns baseline | **25 ns measured** |
 |---|---|---|
 | setup violations (slow corner) | **151** | **0** |
-| worst setup slack | −5.4311 ns | **+0.6722 ns** |
+| worst setup slack | −5.4311 ns | **+8.6827 ns** |
 | setup TNS | −191.08 ns | **0** |
 | hold violations | 0 | **0** |
-| fmax (slow corner) | 44.5810 MHz | **41.1052 MHz** |
+| fmax (slow corner) | 44.5810 MHz | **61.2847 MHz** |
 | route DRC errors | 0 | **0** |
 | antenna violating nets | 1 | **0** |
 
-The honest detail: the slack *model* predicted +2.569 ns at 25 ns and
-the measurement returned **+0.672 ns**. The model over-predicted the
-margin by 1.897 ns. The margin is real, and it survives — it is still
-1.3× the resizer-versus-signoff-STA disagreement this project's own
-docs measure — but only just, and the record carries the measurement,
+The honest detail: the slack *model* predicted +2.569 ns at 25 ns. The
+shipped run measured **+8.6827 ns** — far better than the model
+predicted, because the run that ships is a better-converged one than the
+run the model was checked against. The record carries the measurement,
 not the model.
+
+> **Correction, 2026-12-31.** An earlier revision of this table
+> carried **+0.6722 ns** of slack and **41.1052 MHz** of fmax. Those were
+> genuine measurements of an *earlier* 25 ns run, whose GDS
+> (`b5d5a78d…`) was subsequently replaced by the run that ships
+> (`525efc68…`). The numbers above are re-derived from the release
+> tree. Nothing was edited upward: both sets of numbers were measured,
+> and the shipped artefact is the one with more margin.
 
 The die: **1724.16 × 710.64 µm**, exactly the 8×4 tile boundary, 1.225 mm²
 of die area, 98.6 % utilisation of it, 49 942 standard cells plus
@@ -314,9 +321,17 @@ the 25 ns one — the build whose signoff STA measured 0 setup violations
 — so the precheck was run on it, byte-for-byte:
 
 ```
-b5d5a78d859ae183fb20742ef43a358e7a453a5dd87787d53b6758e8ca4a19c3  gds/tt_um_jane_street.gds
-2e386ca28a7b52149e506fcc38b8810acc75a0dfc3cb4929d4126c8e90062d7b  lef/tt_um_jane_street.lef
+525efc68f0c0a3b6b740d95ec53ddc246f47d3e72e6587d23c6d34084b4c2bd3  gds/tt_um_jane_street.gds
+93eba8e31a534bccf6942a150b5bd3d17a67c9c24592f91dc650790a1d6253e9  lef/tt_um_jane_street.lef
 ```
+
+> **Correction, 2026-12-31.** This block originally named
+> `b5d5a78d…` and `2e386ca2…` — the digests of an **earlier** 25 ns
+> build. That build was later replaced by the run that ships, so the
+> digests above are the current ones. See "The third chapter" below for
+> the full account, including how the precheck was re-bound to the
+> shipped bytes and verified a second time against the published CI
+> artefact.
 
 Those are the committed blobs, and the precheck's own summary table says:
 
@@ -580,6 +595,178 @@ Every claim in this document points at a file that exists.
 | the submission readiness record | `docs/submission-readiness-2027-01-18.md` |
 
 The repository is public: **`github.com/pryzmatpl/tt-jane-street`**.
+
+---
+
+## The third chapter — 2026-12-31
+
+*The precheck on the bytes that ship, the bitstream that finally routes,
+and the reset that was holding the chip in its sleep.*
+
+This chapter is written after the second one, and it is the chapter
+where the ledger stopped being about the ASIC and started being about
+the tooling around it.
+
+### The precheck is now bound to the shipped bytes, by digest
+
+The second chapter's precheck was a `PRECHECK_RC=0` — but on a GDS that
+was no longer the one shipping. The shipped artefact was replaced by a
+better-converged run, and a precheck on a digest you do not ship is not
+a precheck at all. It is a measurement of something else.
+
+The fix was to bind the evidence to the bytes, and then to check the
+binding a second way:
+
+| what | value |
+|---|---|
+| the shipped GDS | `525efc68f0c0a3b6b740d95ec53ddc246f47d3e72e6587d23c6d34084b4c2bd3` |
+| the LEF | `93eba8e31a534bccf6942a150b5bd3d17a67c9c24592f91dc650790a1d6253e9` |
+| the precheck verdict on that digest | `PRECHECK_RC=0` |
+| who ran it | the official `TinyTapeout/tt-gds-action/precheck` action, CI job `163897832319` |
+| the CI run | `52936778361`, `main` @ `0f53dc1b` |
+| the artefact it published | `tt_submission`, id `18318371470`, zip digest `sha256:35ba1f72…` |
+
+And then the check that matters, which nobody had done: **the GDS inside
+the published artefact was downloaded and hashed, byte for byte, against
+the release tree's copy.** It is the same `525efc68…`. So the precheck,
+the closure gate, the manifest and the artefact the competition will
+download all refer to one and the same set of bytes. That is not a
+detail — it is the whole difference between "the precheck passed" and
+"the precheck passed on the thing we are submitting".
+
+The timing came back better too, and that is worth being precise about,
+because it would be easy to read as an edit upward. It is not. The
+earlier numbers (+0.6722 ns of slack, 41.1052 MHz) were genuine
+measurements of an **earlier** 25 ns run. The shipped run measures
+**+8.6827 ns** and **61.2847 MHz**. Both sets are measurements; the
+shipped artefact is simply the one with more margin. The old numbers
+were removed from the README and this document, with a note saying what
+they were and why they moved.
+
+### The independent closure gate now says `closed`
+
+There is a gate in the Jaisiu repository — `scripts/tt-jane-street-closure.mjs`
+— that reads the **release tree** rather than a run's tree, and refuses
+to pass anything it cannot bind to a number and a file. It reports eleven
+gates, and the verdict on the shipped bytes is `closed`:
+
+| gate | state | number |
+|---|---|---|
+| `routing_drc` | pass | 0 |
+| `foundry_drc` | pass | 0 |
+| `density` | pass | 0 |
+| `lvs` | pass | 0 |
+| `timing_setup` | pass | 8.682717 ns |
+| `timing_hold` | pass | 0.057084 ns |
+| `power` | pass | 0.030223 W |
+| `antenna` | pass | 0 |
+| `xor_vs_reference` | pass | 0 differences |
+| `precheck` | pass | 0 (exit code) |
+| `stream_check` | pass | 529 896 shapes |
+
+No failures. Nothing uncovered. And the staleness check — which compares
+the submission's timestamp against the RTL's and refuses a verdict if the
+submission is older — reports `stale: false`.
+
+### The bitstream finally routes, and the settings were not in the repository
+
+The FPGA front had been the open gate for a week. Eleven routing
+attempts, and the pattern was consistent: `route5` froze at router
+iteration 99 with 12 930 overused nets; `route9` diverged outright,
+falling to 1 498 at iteration 28 and climbing back to 3 252 by iteration
+47 — 217 % of its own best value. `router1` had run for nineteen hours
+and never converged.
+
+`route11` converged. And the reason it converged was three flags that
+were **not in `build.sh` at all**: `--router2-cong-mult 0.1`,
+`--router2-bb-budget`, and `--router2-bb-expand-max 3`. The build script
+had been running the default congestion multiplier of 2.0 — which is
+precisely the setting the tool's own help text warns diverges.
+
+That is the kind of defect worth naming, because it is not exotic. A
+measured configuration that lives only in somebody's shell history is
+not reproducible; it is a rumour. The flags are now in `build.sh`, with
+the failures that motivated them documented in its header, and every one
+of them is still overridable — because the point of a measured setting
+is that it can be re-measured.
+
+The result: `jane.fasm` (14.8 MB) and `jane.bit` (2.0 MB), timing at
+51.35 MHz against a 50 MHz constraint, and the overused-net count
+falling `2 2 2 2 1 1 1 0` to zero.
+
+### The bitstream loads. The chip does not run. And the reason is a pull-up.
+
+This is the part worth reading, because it is the part that looks like
+everything is fine and is not.
+
+The bitstream loads onto the board cleanly — `Load SRAM: 100.00%`,
+`Done`, the chain reads back. The board is detected: the Zynq's idcode
+`0x3722093` and the ARM A9's `0x4ba00477`. The two programs assemble
+with this repository's own assembler and differ **only** in their delay
+fields (`0x00000300` against `0x00000700`), so the property under test
+is isolated exactly as intended. Both load: `loaded 8 words into engine 0`.
+
+And then the test fails:
+
+```
+program A: 0/64 samples high, duty cycle 0.000
+program B: 0/64 samples high, duty cycle 0.000
+difference = 0.000 (threshold 0.20)
+```
+
+Every sample is zero. So is every register — *including one that was
+just written*:
+
+```
+$ jane_jtag write 0x5 0x1     -> wrote 0x00000001 to window 0x5
+$ jane_jtag read  0x5         -> 0x00000000
+```
+
+And yet the JTAG TAP itself is alive: `jane_jtag idcode` returns
+`0x13722093`, the Zynq's idcode, correctly. So the transport works, the
+programs are right, the assembler is right, the board is right — and the
+break is somewhere between the TAP and the chip's registers.
+
+The cause is one line of the constraint file. `rst_n` is on PL_KEY1,
+board pin N15, and the XDC constrains only its pin and its I/O
+standard:
+
+```
+set_property PACKAGE_PIN N15 [get_ports rst_n]
+set_property IOSTANDARD LVCMOS33 [get_ports rst_n]
+```
+
+No pull-up. PL_KEY1 is a **pushbutton**, and an unpressed pushbutton pin
+with no pull is left floating. `rst_n` is **active low**. A floating
+active-low reset reads as *asserted*, which holds the entire chip in
+reset — and a chip in reset has every register reading zero, while
+leaving the JTAG TAP completely untouched. That is the observed
+symptom, exactly, with no residue left over.
+
+A `PULLUP true` has been added and the design rebuilt. **The gate is
+still open until the two duty cycles actually differ**, and this
+document does not claim otherwise.
+
+### What this chapter is about, honestly
+
+Two of the three things that went wrong in this chapter were not in the
+chip. One was a flag combination that lived in a shell history instead
+of in the build script. The other was a floating reset pin in a
+constraint file. Not one of them was a defect in the RTL, in the
+architecture, or in the protocol engine.
+
+That is the recurring shape of this project. The silicon was fine early.
+What kept being wrong was everything arranged *around* it: a CI working
+directory, a CI dependency edge, a digest that did not match the bytes
+being shipped, a build script missing the flags that made the router
+converge, and a reset pin with no pull. Every one of those is invisible
+to a simulator, invisible to a linter, and invisible to a review of the
+RTL. You find them by running the thing and reading what it says.
+
+The deadline is 2027-01-19 11:59 UTC. Nineteen of twenty gates are
+measurements with artefacts behind them, and the twentieth — the one
+that puts the central claim on a real board — is named, open, and now
+diagnosed to a single line of a constraint file.
 
 ---
 

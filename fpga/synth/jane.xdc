@@ -60,6 +60,10 @@ create_clock -period 20.000 [get_ports clk]
 # ── the reset, on PL_KEY1, active low ────────────────────────────
 set_property PACKAGE_PIN N15 [get_ports rst_n]
 set_property IOSTANDARD LVCMOS33 [get_ports rst_n]
+# PL_KEY1 is a pushbutton: with no pull the pin FLOATS, and a floating
+# active-low reset holds the whole chip in reset.  The pull-up makes the
+# reset INACTIVE unless somebody actually presses the button.
+set_property PULLUP true [get_ports rst_n]
 
 # ── the protocol bus, on the user LEDs ───────────────────────────
 #
