@@ -147,6 +147,50 @@ verified with `sha256sum -c`. Both digest files are checked by the CI's
 
 ---
 
+## 4a. Status re-verified 2027-01-01 00:50 UTC
+
+Everything the competition asks for was re-checked tonight, on the
+shipped bytes, from the artefacts — not from a recollection.
+
+| the FAQ's bar | re-verified | how |
+|---|---|---|
+| a link to a public repository | ✅ | `github.com/pryzmatpl/tt-jane-street`, public, RTL + tests + docs committed |
+| **a passing GDS and precheck** | ✅ | the official precheck, **10/10 checks**, **0 DRC items**, on the shipped digest `525efc68…`; re-run by CI on `main` @ `eadf735` (run `52967778638`, job `precheck`, artifact id `18333687539`) |
+| the committed blobs | ✅ **6/6 OK** | `sha256sum -c submission/SHA256SUMS` — every line OK |
+| the decompressed blobs | ✅ **3/3 OK** | `sha256sum -c submission/DIGESTS.sha256` |
+| the assembler and its example programs | ✅ **21/21** | `python3 test/run_tests.py` → "21/21 tests passed"; 16 example programs in `programs/` |
+| the architecture and ISA write-up | ✅ | `docs/ARCHITECTURE.md`, `docs/info.md` |
+| the verification write-up | ✅ | `docs/VERIFICATION.md` |
+| the AI-tool disclosure | ✅ | `docs/VERIFICATION.md`, `docs/BLOG.md` |
+| the tile size | ✅ 8×4 | `info.yaml`; the die bbox is exactly the 8×4 boundary |
+
+**The published GDS is the measured one.** The GDS that CI published out
+of the `tt_submission` artefact hashes to `525efc68…`, byte-for-byte
+identical to `submission/gds/tt_um_jane_street.gds` and to the digest
+the precheck was run against. The chain is closed end to end.
+
+**The competition's requirement is a repo link plus a passing precheck.**
+Both are in hand. The remaining step is the one that only the operator
+can take: submitting the repo link to Tiny Tapeout. The deadline is
+**2027-01-19 11:59:00 UTC** (11:59pm AoE on 18 January).
+
+### What is NOT part of the submission, and why gate 20 does not block it
+
+Gate 20 (the FPGA board property test) is a claim the *narrative* makes —
+that the same chip, loaded with two different programs, produces two
+different waveforms. It is **extra evidence for the write-up**, not a
+submission artefact. The competition's own FAQ sets the bar as the repo
+link plus a passing precheck, and the gate-level property test already
+**passes** on the shipped netlist (gate 14 above, CI job `gl_test`,
+5/5 cocotb PASS).
+
+So the FPGA work is worth finishing on its own merits — a real board,
+a real bitstream, a real measurement is a stronger claim than a
+simulation — but **it is not on the critical path to the submission**,
+and the deadline is 18 days away rather than tonight.
+
+---
+
 ## 5. The precheck
 
 **"a link to your public repository with their RTL, tests and a passing

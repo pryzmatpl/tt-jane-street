@@ -96,3 +96,13 @@ test/gate_level_netlist.v
 # ARE tracked; the netlist, the bitstream and the JTAG samples are
 # build products, and the bitstream is 4 MB of binary.
 fpga/build/
+
+# Precheck run history: the tracked transcript is the authoritative one.
+# These are dated copies of earlier attempts (pre-/failed-/harness-setup-fail-
+# suffixed) kept on the build host as evidence of the runs that were tried.
+docs/precheck-25ns-transcript.txt.pre-*
+docs/precheck-25ns-transcript.txt.failed-*
+docs/precheck-25ns-transcript.txt.harness-setup-fail-*
+
+# Reconciler state: a per-run log, machine-local.
+tools/reconcile-state.jsonl
